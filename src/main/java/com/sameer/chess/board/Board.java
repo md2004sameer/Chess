@@ -6,7 +6,7 @@ import com.sameer.chess.model.Piece;
 import com.sameer.chess.model.PieceType;
 import com.sameer.chess.model.Position;
 
-/** Stores pieces on the 8x8 board without applying game rules. */
+// Stores pieces on the 8x8 board without applying game rules.
 public final class Board {
     private final Piece[][] squares;
 
