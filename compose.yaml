@@ -5,4 +5,9 @@ services:
       - "${CHESS_PORT:-8080}:8080"
     environment:
       CHESS_CORS_ALLOWED_ORIGINS: ${CHESS_CORS_ALLOWED_ORIGINS:-}
+    volumes:
+      - chess-data:/app/data
     restart: unless-stopped
+
+volumes:
+  chess-data:

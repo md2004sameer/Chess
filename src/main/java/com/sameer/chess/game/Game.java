@@ -13,6 +13,7 @@ import com.sameer.chess.board.Board;
 import com.sameer.chess.model.Color;
 import com.sameer.chess.model.GameStatus;
 import com.sameer.chess.model.Move;
+import com.sameer.chess.model.Piece;
 import com.sameer.chess.model.PieceType;
 import com.sameer.chess.model.Position;
 import com.sameer.chess.model.ValidationResult;
@@ -30,6 +31,7 @@ public final class Game {
     private final ThreefoldRepetitionRule threefoldRule = new ThreefoldRepetitionRule();
     private final List<Move> history = new ArrayList<>();
     private final List<String> sanHistory = new ArrayList<>();
+    private final List<Piece> capturedPieces = new ArrayList<>();
     private final Map<String, Integer> repetitionCounts = new HashMap<>();
 
     public Game() {
@@ -63,6 +65,10 @@ public final class Game {
 
     public List<String> getSanHistory() {
         return List.copyOf(sanHistory);
+    }
+
+    public List<Piece> getCapturedPieces() {
+        return List.copyOf(capturedPieces);
     }
 
     public List<Move> getLegalMoves() {
@@ -107,7 +113,8 @@ public final class Game {
         }
 
         String san = sanFor(move);
-        moveExecutor.execute(state, move);
+        Piece captured = moveExecutor.execute(state, move);
+        if (captured != null) capturedPieces.add(captured);
         history.add(move);
         String positionKey = positionKey();
         Integer previousRepetitions = repetitionCounts.get(positionKey);

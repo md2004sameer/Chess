@@ -96,6 +96,7 @@ class ChessEngineTests {
         assertTrue(captureGame.playMove(Move.parse("a1a3")).accepted());
         assertEquals(Color.WHITE, captureGame.board()
                 .getPiece(Position.parse("a3")).color());
+        assertEquals(List.of(new Piece(Color.BLACK, PieceType.BISHOP)), captureGame.getCapturedPieces());
     }
 
     @Test
@@ -213,6 +214,7 @@ class ChessEngineTests {
         assertEquals(PieceType.PAWN, game.getState().getBoard()
                 .getPiece(Position.parse("d6")).type());
         assertNull(game.getState().getBoard().getPiece(Position.parse("d5")));
+        assertEquals(List.of(new Piece(Color.BLACK, PieceType.PAWN)), game.getCapturedPieces());
     }
 
     @Test

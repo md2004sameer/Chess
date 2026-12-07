@@ -48,7 +48,7 @@ public final class GameService {
     public List<MoveDto> getLegalMoves(UUID gameId) {
         GameSession session = findSession(gameId);
         synchronized (session) {
-            return session.game.legalMoves().stream().map(GameService::toMoveDto).toList();
+            return legalMoves(session.game);
         }
     }
 
@@ -56,52 +56,62 @@ public final class GameService {
         Move move = toMove(request);
         GameSession session = findSession(gameId);
         synchronized (session) {
-            Game game = session.game;
-            if (game.isOver()) {
-                throw new GameConflictException(
-                        "The game has ended with status " + game.status() + ".");
-            }
-            MoveResult result = game.play(move);
-            if (!result.accepted()) {
-                throw new IllegalMoveException(result.message());
-            }
-            return toGameDto(gameId, game);
+            playMove(session.game, move);
+            return toGameDto(gameId, session.game);
         }
     }
 
     public GameDto claimDraw(UUID gameId) {
         GameSession session = findSession(gameId);
         synchronized (session) {
-            Game game = session.game;
-            if (game.isOver()) {
-                throw new GameConflictException(
-                        "The game has ended with status " + game.status() + ".");
-            }
-            if (!game.claimDraw()) {
-                throw new IllegalMoveException(
-                        "A draw cannot be claimed under the fifty-move or threefold-repetition rules.");
-            }
-            return toGameDto(gameId, game);
+            claimDraw(session.game);
+            return toGameDto(gameId, session.game);
         }
     }
 
     public GameDto resign(UUID gameId) {
         GameSession session = findSession(gameId);
         synchronized (session) {
-            Game game = session.game;
-            if (!game.resign()) {
-                throw new GameConflictException(
-                        "The game has ended with status " + game.status() + ".");
-            }
-            return toGameDto(gameId, game);
+            resign(session.game);
+            return toGameDto(gameId, session.game);
         }
     }
 
     public List<MoveDto> getMoveHistory(UUID gameId) {
         GameSession session = findSession(gameId);
         synchronized (session) {
-            return session.game.getHistory().stream().map(GameService::toMoveDto).toList();
+            return moveHistory(session.game);
         }
+    }
+
+    static void playMove(Game game, Move move) {
+        if (game.isOver()) throw gameEnded(game);
+        MoveResult result = game.play(move);
+        if (!result.accepted()) throw new IllegalMoveException(result.message());
+    }
+
+    static void claimDraw(Game game) {
+        if (game.isOver()) throw gameEnded(game);
+        if (!game.claimDraw()) {
+            throw new IllegalMoveException(
+                    "A draw cannot be claimed under the fifty-move or threefold-repetition rules.");
+        }
+    }
+
+    static void resign(Game game) {
+        if (!game.resign()) throw gameEnded(game);
+    }
+
+    private static GameConflictException gameEnded(Game game) {
+        return new GameConflictException("The game has ended with status " + game.status() + ".");
+    }
+
+    static List<MoveDto> legalMoves(Game game) {
+        return game.legalMoves().stream().map(GameService::toMoveDto).toList();
+    }
+
+    static List<MoveDto> moveHistory(Game game) {
+        return game.getHistory().stream().map(GameService::toMoveDto).toList();
     }
 
     private GameSession findSession(UUID gameId) {
@@ -115,7 +125,7 @@ public final class GameService {
         return session;
     }
 
-    private Move toMove(MoveRequest request) {
+    static Move toMove(MoveRequest request) {
         if (request == null) {
             throw new InvalidRequestException("A move request body is required.");
         }
@@ -125,7 +135,7 @@ public final class GameService {
         return new Move(from, to, promotion);
     }
 
-    private Position parsePosition(String square, String field) {
+    private static Position parsePosition(String square, String field) {
         try {
             return Position.parse(square);
         } catch (IllegalArgumentException exception) {
@@ -134,7 +144,7 @@ public final class GameService {
         }
     }
 
-    private PieceType parsePromotion(String promotion) {
+    private static PieceType parsePromotion(String promotion) {
         if (promotion == null) return null;
         if (promotion.length() != 1) {
             throw new InvalidRequestException("Promotion must be one of q, r, b, or n.");
@@ -146,7 +156,7 @@ public final class GameService {
         }
     }
 
-    private GameDto toGameDto(UUID gameId, Game game) {
+    static GameDto toGameDto(UUID gameId, Game game) {
         Board board = game.board();
         List<List<PieceDto>> rows = new ArrayList<>(8);
         for (int row = 0; row < 8; row++) {
@@ -164,10 +174,11 @@ public final class GameService {
                 rows,
                 game.getHistory().size(),
                 game.canClaimDraw(),
-                game.getSanHistory());
+                game.getSanHistory(),
+                game.getCapturedPieces().stream().map(GameService::toPieceDto).toList());
     }
 
-    private PieceDto toPieceDto(Piece piece) {
+    private static PieceDto toPieceDto(Piece piece) {
         return new PieceDto(
                 piece.color().name(),
                 piece.type().name(),

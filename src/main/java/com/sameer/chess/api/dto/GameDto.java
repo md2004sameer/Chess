@@ -12,7 +12,13 @@ public record GameDto(
         List<List<PieceDto>> board,
         int moveCount,
         boolean canClaimDraw,
-        List<String> sanHistory) {
+        List<String> sanHistory,
+        List<PieceDto> capturedPieces) {
+
+    public GameDto(String gameId, String status, String activeColor,
+                   List<List<PieceDto>> board, int moveCount, boolean canClaimDraw, List<String> sanHistory) {
+        this(gameId, status, activeColor, board, moveCount, canClaimDraw, sanHistory, List.of());
+    }
 
     public GameDto(String gameId, String status, String activeColor,
                    List<List<PieceDto>> board, int moveCount) {
@@ -29,5 +35,6 @@ public record GameDto(
                 .map(row -> Collections.unmodifiableList(new ArrayList<>(row)))
                 .toList();
         sanHistory = List.copyOf(sanHistory);
+        capturedPieces = List.copyOf(capturedPieces);
     }
 }

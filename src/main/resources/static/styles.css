@@ -157,15 +157,42 @@ h3 { margin: 0; font-size: 14px; }
   white-space: nowrap;
 }
 
-.player-strip { display: flex; align-items: center; height: 40px; gap: 9px; color: #dad7cf; }
-.player-name { font-size: 13px; font-weight: 650; }
-.player-state { color: #a9a59c; font-size: 11px; }
+.player-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  width: var(--board-size);
+  min-height: 40px;
+  margin-block: 4px;
+  padding: 4px 7px;
+  gap: 4px 8px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  color: #dad7cf;
+}
+.player-strip.is-active { border-color: #81a45e55; background: #34412c; color: #eff8e5; }
+.player-strip.is-in-check { border-color: #e9897866; background: #412c29; }
+.player-name { margin-right: auto; font-size: 13px; font-weight: 650; }
+.player-state {
+  padding: 3px 7px;
+  border-radius: 10px;
+  background: #202a1b;
+  color: #d8edc2;
+  font-size: 11px;
+  font-weight: 750;
+  white-space: nowrap;
+}
+.player-state:empty { display: none; }
+.player-strip.is-in-check .player-state { background: #5b2e28; color: #ffccc2; }
+.captured-pieces { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px; color: #f0e6d3; }
+.captured-pieces[hidden] { display: none; }
+.captured-group { font-family: "Apple Symbols", "Segoe UI Symbol", "Noto Sans Symbols 2", serif; font-size: 17px; line-height: 1; white-space: nowrap; }
+.captured-group small { font: 700 10px ui-sans-serif, system-ui, sans-serif; }
 .player-avatar { display: inline-grid; flex: 0 0 auto; place-items: center; border-radius: 50%; font-weight: 700; }
 .player-avatar-small { width: 25px; height: 25px; font-size: 10px; }
 .player-avatar-large { width: 35px; height: 35px; font-size: 12px; }
 .black-token { color: #25231f; background: #e5e1d7; }
 .white-token { color: #f4f0e7; background: #514e47; }
-.player-bottom { margin-top: 1px; }
 
 .board {
   width: var(--board-size);
@@ -200,7 +227,7 @@ h3 { margin: 0; font-size: 14px; }
 .square:focus-visible { z-index: 3; outline: 3px solid #f8d66d; outline-offset: -4px; }
 .square:disabled { cursor: default; }
 .square:hover:not(:disabled) { filter: brightness(1.08); }
-.square.selected::after, .square.last-from::after, .square.last-to::after {
+.square.selected::after, .square.last-from::after, .square.last-to::after, .square.in-check::after {
   position: absolute;
   inset: 0;
   content: "";
@@ -215,8 +242,10 @@ h3 { margin: 0; font-size: 14px; }
   background: rgb(247 211 91 / 45%);
   box-shadow: inset 0 0 0 4px #f3c94f;
 }
-.square.in-check::after { background: radial-gradient(circle, #e75a4e 4%, #d54b4080 72%); }
-.square.in-check.last-from::after, .square.in-check.last-to::after { background: radial-gradient(circle, #ef6553 4%, #d54b40a6 72%); }
+.square.in-check::after {
+  background: radial-gradient(circle, #ef7660 15%, #b9312ad9 100%);
+  box-shadow: inset 0 0 0 3px #ffe0c8, inset 0 0 0 6px #aa342b;
+}
 
 .chess-piece {
   position: relative;
@@ -280,6 +309,47 @@ h3 { margin: 0; font-size: 14px; }
 .feedback.error { color: #f19a8c; }
 .feedback.success { color: #b8d49a; }
 
+.room-invite {
+  display: grid;
+  width: var(--board-size);
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid #81a45e55;
+  border-radius: 9px;
+  background: #30372a;
+}
+.room-invite[hidden] { display: none; }
+.room-invite label { color: #e0ebd5; font-size: 13px; font-weight: 750; }
+.invite-actions { display: flex; gap: 8px; }
+.invite-actions input {
+  width: 100%;
+  min-width: 0;
+  padding: 0 9px;
+  border: 1px solid #ffffff24;
+  border-radius: 6px;
+  background: #242820;
+  color: #dce5d4;
+  font: inherit;
+  font-size: 12px;
+  text-overflow: ellipsis;
+}
+.invite-actions .button { flex-shrink: 0; min-height: 36px; padding: 0 12px; }
+.invite-feedback { color: #e0ebd5; font-size: 12px; }
+.invite-feedback:empty { display: none; }
+
+.room-rejoin {
+  margin-top: 14px;
+  padding: 10px 12px;
+  border: 1px solid #ffffff18;
+  border-radius: 8px;
+  background: #292825;
+  color: #e2dfd7;
+}
+.room-rejoin summary { cursor: pointer; font-size: 12px; font-weight: 750; }
+.room-rejoin p { margin: 9px 0 10px; color: #b7b3aa; font-size: 12px; line-height: 1.5; }
+.room-rejoin .invite-feedback { display: block; margin-top: 6px; }
+.room-rejoin .invite-feedback:empty { display: none; }
+
 .game-panel {
   margin-top: 1px;
   padding: 22px;
@@ -293,6 +363,7 @@ h3 { margin: 0; font-size: 14px; }
 
 .player-card { display: flex; justify-content: space-between; align-items: center; min-height: 62px; padding: 10px 12px; border: 1px solid #ffffff0a; border-radius: 8px; background: #292825; }
 .player-card + .player-card { margin-top: 8px; }
+.player-card.is-active { border-color: #81a45e66; background: #30382a; }
 .player-card-side { display: flex; align-items: center; gap: 11px; }
 .card-player-name, .card-player-sub { display: block; }
 .card-player-name { color: #f1eee7; font-size: 12px; font-weight: 700; }
@@ -404,13 +475,16 @@ h3 { margin: 0; font-size: 14px; }
   h1 { font-size: 17px; letter-spacing: -.03em; }
   .turn-pill { max-width: 58%; min-height: 32px; margin: 0; padding: 6px 8px; gap: 6px; font-size: 10px; }
   .turn-pill::before { width: 6px; height: 6px; flex-basis: 6px; }
-  .player-strip { height: 26px; gap: 7px; }
+  .player-strip { min-height: 33px; margin-inline: auto; gap: 3px 6px; }
+  .player-state { font-size: 10px; }
+  .captured-group { font-size: 15px; }
   .player-avatar-small { width: 21px; height: 21px; font-size: 9px; }
   .board {
     --board-size: min(100%, calc(100dvh - 185px));
     margin-inline: auto;
     border-width: 3px;
   }
+  .room-invite { width: 100%; }
   .chess-piece { font-size: clamp(28px, 10vw, 46px); }
   .coordinate { left: 2px; bottom: 1px; }
   .feedback { min-height: 26px; padding-top: 5px; font-size: 11px; }

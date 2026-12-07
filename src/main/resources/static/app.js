@@ -1,3 +1,5 @@
+import { connectRoom, LAST_ROOM_KEY, normalizeRoomId, randomRoomId, roomUrl } from "./room.js";
+
 (() => {
   "use strict";
 
@@ -18,10 +20,21 @@
     BLACK: { KING: "♚", QUEEN: "♛", ROOK: "♜", BISHOP: "♝", KNIGHT: "♞", PAWN: "♟" }
   };
   const PROMOTION_LABELS = { q: "Queen", r: "Rook", b: "Bishop", n: "Knight" };
+  const CAPTURE_ORDER = ["QUEEN", "ROOK", "BISHOP", "KNIGHT", "PAWN"];
 
   const elements = {
     appLayout: document.querySelector(".app-layout"),
     board: document.querySelector("#board"),
+    mode: document.querySelector("#game-mode"),
+    sidebarNote: document.querySelector("#sidebar-note"),
+    invite: document.querySelector("#room-invite"),
+    inviteLink: document.querySelector("#invite-link"),
+    copyInvite: document.querySelector("#copy-invite"),
+    inviteFeedback: document.querySelector("#invite-feedback"),
+    rejoin: document.querySelector("#room-rejoin"),
+    rejoinLink: document.querySelector("#rejoin-link"),
+    copyRejoin: document.querySelector("#copy-rejoin"),
+    rejoinFeedback: document.querySelector("#rejoin-feedback"),
     feedback: document.querySelector("#feedback"),
     turnPill: document.querySelector("#turn-pill"),
     gameStatus: document.querySelector("#game-status"),
@@ -29,6 +42,10 @@
     blackState: document.querySelector("#black-state"),
     whiteTurn: document.querySelector("#white-turn"),
     blackTurn: document.querySelector("#black-turn"),
+    whiteStrip: document.querySelector("#white-strip"),
+    blackStrip: document.querySelector("#black-strip"),
+    whiteCard: document.querySelector("#white-card"),
+    blackCard: document.querySelector("#black-card"),
     history: document.querySelector("#move-history"),
     moveCount: document.querySelector("#move-count"),
     claimDraw: document.querySelector("#claim-draw"),
@@ -51,6 +68,25 @@
     controller: null,
     cancelAnimation: null
   };
+
+  const params = new URLSearchParams(window.location.search);
+  const fragment = new URLSearchParams(window.location.hash.slice(1));
+  const rejoiningRoom = fragment.has("rejoin");
+  const creatingRoom = params.get("online") === "new" && !rejoiningRoom;
+  const room = params.has("room") || creatingRoom || rejoiningRoom ? {
+    id: params.has("room") ? normalizeRoomId(params.get("room")) : randomRoomId(),
+    creating: creatingRoom,
+    rejoining: rejoiningRoom,
+    token: normalizeRoomId(fragment.get("rejoin")),
+    connection: "connecting",
+    transport: null,
+    color: null,
+    opponentJoined: false,
+    opponentConnected: false,
+    resignedColor: null,
+    revision: null,
+    pendingRevision: null
+  } : null;
 
   class ApiError extends Error {
     constructor(status, code, message) {
@@ -111,6 +147,20 @@
     return state.game && TERMINAL_STATUSES.has(state.game.status);
   }
 
+  function canMove() {
+    return Boolean(state.game) && !state.busy && !isTerminal() &&
+      (!room || (room.connection === "connected" && room.opponentConnected && state.game.activeColor === room.color));
+  }
+
+  function canResign() {
+    return Boolean(state.game) && !state.busy && !isTerminal() &&
+      (!room || (room.connection === "connected" && room.opponentJoined));
+  }
+
+  function colorName(color) {
+    return color === "WHITE" ? "White" : "Black";
+  }
+
   function fileOf(square) {
     return square.charCodeAt(0) - 97;
   }
@@ -161,6 +211,8 @@
 
   function renderBoard() {
     if (!state.game) return;
+    const focusedSquare = elements.board.contains(document.activeElement) ? document.activeElement.dataset.square : null;
+    const moveEnabled = canMove();
     const legalByDestination = new Map();
     if (state.selectedSquare) {
       for (const move of state.legalMoves) {
@@ -188,10 +240,11 @@
         button.type = "button";
         button.className = `square ${(row + col) % 2 === 0 ? "light" : "dark"}`;
         button.dataset.square = square;
-        button.setAttribute("aria-label", describeSquare(square, piece));
+        const check = square === checkSquare ? (state.game.status === "CHECKMATE" ? ", checkmated" : ", in check") : "";
+        button.setAttribute("aria-label", describeSquare(square, piece) + check);
         button.setAttribute("aria-selected", String(square === state.selectedSquare));
-        button.tabIndex = (state.selectedSquare || "a8") === square ? 0 : -1;
-        button.disabled = state.busy || isTerminal();
+        button.tabIndex = (focusedSquare || state.selectedSquare || (state.flipped ? "h1" : "a8")) === square ? 0 : -1;
+        button.disabled = !moveEnabled;
         if (square === state.selectedSquare) button.classList.add("selected");
         if (latestMove?.from === square) button.classList.add("last-from");
         if (latestMove?.to === square) button.classList.add("last-to");
@@ -235,6 +288,9 @@
         elements.board.append(button);
       }
     }
+    if (moveEnabled && focusedSquare) {
+      elements.board.querySelector(`[data-square="${focusedSquare}"]`)?.focus({ preventScroll: true });
+    }
   }
 
   function describeSquare(square, piece) {
@@ -257,36 +313,82 @@
     const { activeColor, status, moveCount } = state.game;
     const ended = isTerminal();
     elements.appLayout.classList.toggle("game-active", !ended);
-    const side = activeColor === "WHITE" ? "White" : "Black";
-    const winner = activeColor === "WHITE" ? "Black" : "White";
+    const losingColor = room?.resignedColor || activeColor;
+    const side = colorName(activeColor);
+    const winner = losingColor === "WHITE" ? "Black" : "White";
+    const myTurn = room?.color === activeColor;
     const turnMessage = status === "CHECKMATE"
       ? `${winner} wins · Checkmate`
       : status === "RESIGNED"
-        ? `${side} resigned · ${winner} wins`
+        ? `${colorName(losingColor)} resigned · ${winner} wins`
         : status === "STALEMATE"
           ? "Draw · Stalemate"
           : status.startsWith("DRAW_")
             ? statusLabel(status)
-            : status === "CHECK"
-              ? `${side} in check`
-              : `${side} to move`;
-    const tone = statusTone(status);
-    elements.turnPill.textContent = turnMessage;
+            : room
+              ? myTurn
+                ? (status === "CHECK" ? "Your move · In check" : "Your move")
+                : (status === "CHECK" ? "Opponent in check" : "Opponent to move")
+              : (status === "CHECK" ? `${side} in check` : `${side} to move`);
+    const notice = ended ? null : roomNotice();
+    const tone = notice?.tone || statusTone(status);
+    elements.turnPill.textContent = notice?.message || turnMessage;
     elements.turnPill.className = `turn-pill ${tone}`;
-    elements.gameStatus.textContent = statusLabel(status);
+    elements.gameStatus.textContent = notice?.label || statusLabel(status);
     elements.gameStatus.className = `status-badge ${tone}`;
-    elements.whiteTurn.classList.toggle("active", !ended && activeColor === "WHITE");
-    elements.blackTurn.classList.toggle("active", !ended && activeColor === "BLACK");
-    elements.whiteTurn.setAttribute("aria-label", !ended && activeColor === "WHITE" ? "White to move" : "Not to move");
-    elements.blackTurn.setAttribute("aria-label", !ended && activeColor === "BLACK" ? "Black to move" : "Not to move");
-    elements.whiteState.textContent = status === "CHECK" && activeColor === "WHITE" ? "In check" : "";
-    elements.blackState.textContent = status === "CHECK" && activeColor === "BLACK" ? "In check" : "";
+    const showingTurn = !ended && !notice;
+    elements.whiteTurn.classList.toggle("active", showingTurn && activeColor === "WHITE");
+    elements.blackTurn.classList.toggle("active", showingTurn && activeColor === "BLACK");
+    elements.whiteTurn.setAttribute("aria-label", showingTurn && activeColor === "WHITE" ? "White to move" : "Not to move");
+    elements.blackTurn.setAttribute("aria-label", showingTurn && activeColor === "BLACK" ? "Black to move" : "Not to move");
+    renderPlayer("WHITE", showingTurn && activeColor === "WHITE", elements.whiteStrip, elements.whiteCard, elements.whiteState);
+    renderPlayer("BLACK", showingTurn && activeColor === "BLACK", elements.blackStrip, elements.blackCard, elements.blackState);
     elements.moveCount.textContent = `${moveCount} ${moveCount === 1 ? "move" : "moves"}`;
-    elements.claimDraw.disabled = state.busy || ended || !state.game.canClaimDraw;
-    elements.resign.disabled = state.busy || ended;
-    elements.newGame.disabled = state.busy;
+    elements.claimDraw.disabled = !canMove() || !state.game.canClaimDraw;
+    elements.resign.disabled = !canResign();
+    elements.newGame.disabled = state.busy && !room;
     elements.flipBoard.disabled = state.busy;
     renderHistory();
+  }
+
+  function renderPlayer(color, active, strip, card, indicator) {
+    const inCheck = state.game.activeColor === color && ["CHECK", "CHECKMATE"].includes(state.game.status);
+    strip.classList.toggle("is-active", active);
+    strip.classList.toggle("is-in-check", inCheck);
+    card.classList.toggle("is-active", active);
+    if (inCheck) {
+      indicator.textContent = isTerminal() ? "Checkmated" : "In check";
+    } else {
+      indicator.textContent = active ? (room?.color === color ? "Your turn" : "To move") : "";
+    }
+
+    const captured = strip.querySelector(".captured-pieces");
+    captured.replaceChildren();
+    const victim = color === "WHITE" ? "BLACK" : "WHITE";
+    const counts = new Map();
+    for (const piece of state.game.capturedPieces || []) {
+      if (piece.color === victim) counts.set(piece.type, (counts.get(piece.type) || 0) + 1);
+    }
+    captured.hidden = !counts.size;
+    if (!counts.size) return;
+
+    const label = [];
+    for (const type of CAPTURE_ORDER) {
+      const quantity = counts.get(type);
+      if (!quantity) continue;
+      const group = document.createElement("span");
+      group.className = "captured-group";
+      group.setAttribute("aria-hidden", "true");
+      group.textContent = PIECES[victim][type];
+      if (quantity > 1) {
+        const count = document.createElement("small");
+        count.textContent = quantity;
+        group.append(count);
+      }
+      captured.append(group);
+      label.push(`${quantity} ${colorName(victim).toLowerCase()} ${type.toLowerCase()}${quantity > 1 ? "s" : ""}`);
+    }
+    captured.setAttribute("aria-label", `Captured by ${colorName(color)}: ${label.join(", ")}`);
   }
 
   function renderHistory() {
@@ -329,17 +431,30 @@
   }
 
   function render() {
+    if (room) renderRoom();
+    const top = state.flipped ? elements.whiteStrip : elements.blackStrip;
+    const bottom = state.flipped ? elements.blackStrip : elements.whiteStrip;
+    if (elements.board.previousElementSibling !== top) {
+      elements.board.before(top);
+      elements.board.after(bottom);
+      top.classList.remove("player-bottom");
+      bottom.classList.add("player-bottom");
+    }
+    elements.flipBoard.setAttribute("aria-pressed", String(state.flipped));
+
     if (!state.game) {
+      const notice = roomNotice();
       elements.appLayout.classList.remove("game-active");
-      elements.board.setAttribute("aria-busy", String(state.busy));
-      elements.turnPill.textContent = state.busy ? "Loading game…" : "Game unavailable";
-      elements.turnPill.className = `turn-pill ${state.busy ? "loading" : "unavailable"}`;
-      elements.gameStatus.textContent = state.busy ? "Connecting" : "Unavailable";
-      elements.gameStatus.className = `status-badge ${state.busy ? "loading" : "unavailable"}`;
+      const tone = notice?.tone || (state.busy ? "loading" : "unavailable");
+      elements.board.setAttribute("aria-busy", String(tone === "loading"));
+      elements.turnPill.textContent = notice?.message || (state.busy ? "Loading game…" : "Game unavailable");
+      elements.turnPill.className = `turn-pill ${tone}`;
+      elements.gameStatus.textContent = notice?.label || (state.busy ? "Connecting" : "Unavailable");
+      elements.gameStatus.className = `status-badge ${tone}`;
       elements.claimDraw.disabled = true;
       elements.resign.disabled = true;
-      elements.newGame.disabled = state.busy;
-      elements.flipBoard.disabled = state.busy;
+      elements.newGame.disabled = state.busy && !room;
+      elements.flipBoard.disabled = true;
       return;
     }
     renderBoard();
@@ -379,7 +494,7 @@
   function lockExistingBoard(locked) {
     elements.board.setAttribute("aria-busy", String(locked));
     for (const square of elements.board.querySelectorAll(".square")) {
-      square.disabled = locked || isTerminal();
+      square.disabled = locked || !canMove();
     }
   }
 
@@ -520,6 +635,186 @@
     }
   }
 
+  function roomNotice() {
+    if (!room) return null;
+    if (room.connection === "unavailable") {
+      return { message: "Room unavailable", label: "Unavailable", tone: "unavailable" };
+    }
+    if (room.connection === "reconnecting") {
+      return { message: "Reconnecting…", label: "Reconnecting", tone: "loading" };
+    }
+    if (room.connection === "connecting") {
+      const message = room.creating ? "Creating room…" : room.rejoining ? "Rejoining room…" : "Joining room…";
+      return { message, label: "Connecting", tone: "loading" };
+    }
+    if (!room.opponentJoined) {
+      return { message: "Waiting for a friend", label: "Waiting", tone: "loading" };
+    }
+    if (!room.opponentConnected) {
+      return { message: "Opponent disconnected", label: "Paused", tone: "unavailable" };
+    }
+    return null;
+  }
+
+  function renderRoom() {
+    elements.mode.textContent = room.color ? `ONLINE · YOU PLAY ${room.color}` : "ONLINE GAME";
+    elements.sidebarNote.textContent = "Private online room";
+    elements.newGame.textContent = "New room";
+    elements.invite.hidden = room.connection !== "connected" || room.opponentJoined;
+    elements.rejoin.hidden = !room.color;
+    for (const [color, strip, card] of [
+      ["WHITE", elements.whiteStrip, elements.whiteCard],
+      ["BLACK", elements.blackStrip, elements.blackCard]
+    ]) {
+      const yours = color === room.color;
+      const name = colorName(color) + (yours ? " (you)" : "");
+      strip.querySelector(".player-name").textContent = name;
+      card.querySelector(".card-player-name").textContent = name;
+      card.querySelector(".card-player-sub").textContent = yours
+        ? (room.connection === "connected" ? "Connected" : "Reconnecting")
+        : room.opponentConnected ? "Connected" : room.opponentJoined ? "Disconnected" : "Waiting to join";
+      const symbol = PIECES[color].KING;
+      strip.querySelector(".player-avatar").textContent = symbol;
+      card.querySelector(".player-avatar").textContent = symbol;
+    }
+  }
+
+  function openRoom() {
+    if (!room.id || (room.rejoining && (!params.has("room") || !room.token))) {
+      room.connection = "unavailable";
+      if (room.rejoining) {
+        const safeUrl = new URL(window.location.href);
+        safeUrl.hash = "";
+        window.history.replaceState(null, "", safeUrl);
+      }
+      render();
+      showFeedback("This room link is invalid. Check the link or return to the lobby.", "error");
+      return;
+    }
+    const invite = roomUrl(room.id);
+    elements.inviteLink.value = invite.href;
+    if (room.creating) {
+      const pendingUrl = new URL(invite);
+      pendingUrl.searchParams.set("online", "new");
+      window.history.replaceState(null, "", pendingUrl);
+    }
+    const tokenKey = `square-one.room-token.${room.id}`;
+    if (!room.rejoining) {
+      room.token = sessionStorage.getItem(tokenKey) || randomRoomId();
+      sessionStorage.setItem(tokenKey, room.token);
+    }
+    room.transport = connectRoom(
+      () => ({
+        type: room.creating ? "create" : room.rejoining ? "resume" : "join",
+        roomId: room.id,
+        token: room.token
+      }),
+      (connection) => {
+        beginGeneration();
+        room.connection = connection;
+        room.pendingRevision = null;
+        state.busy = false;
+        state.selectedSquare = null;
+        closePromotion();
+        showFeedback("");
+        render();
+      },
+      (message) => {
+        if (message.type === "state") {
+          void syncRoom(message, invite, tokenKey);
+          return;
+        }
+        if (message.type !== "error") return;
+        if (room.connection !== "connected") {
+          room.transport.disconnect();
+          room.transport = null;
+          room.connection = "unavailable";
+          if (room.rejoining) {
+            window.history.replaceState(null, "", invite);
+          } else if (message.code === "ROOM_FULL" || message.code === "ROOM_NOT_FOUND") {
+            if (sessionStorage.getItem(LAST_ROOM_KEY) === room.id) sessionStorage.removeItem(LAST_ROOM_KEY);
+            sessionStorage.removeItem(tokenKey);
+          }
+        }
+        room.pendingRevision = null;
+        state.busy = false;
+        render();
+        showFeedback(message.message, "error");
+      }
+    );
+  }
+
+  function closePromotion() {
+    if (elements.promotionDialog.open) elements.promotionDialog.close();
+  }
+
+  async function syncRoom(message, invite, tokenKey) {
+    const generation = beginGeneration();
+    const previousGame = state.game;
+    const firstConnection = room.color === null;
+    const positionChanged = room.revision !== message.revision;
+    room.connection = "connected";
+    room.color = message.color;
+    room.opponentJoined = message.opponentJoined;
+    room.opponentConnected = message.opponentConnected;
+    room.resignedColor = message.resignedColor;
+    room.revision = message.revision;
+    if (room.pendingRevision !== message.revision) room.pendingRevision = null;
+    if (firstConnection) {
+      state.flipped = room.color === "BLACK";
+      sessionStorage.setItem(tokenKey, room.token);
+      if (room.creating || room.rejoining) window.history.replaceState(null, "", invite);
+      room.creating = false;
+      room.rejoining = false;
+      sessionStorage.setItem(LAST_ROOM_KEY, room.id);
+      elements.rejoinLink.value = roomUrl(room.id, room.token).href;
+    }
+    if (positionChanged || !room.opponentConnected) {
+      state.selectedSquare = null;
+      closePromotion();
+    }
+    if (previousGame && message.game.moveCount === previousGame.moveCount + 1) {
+      state.busy = true;
+      clearBoardSelection();
+      lockExistingBoard(true);
+      try {
+        const animation = await animateConfirmedMove(message.history.at(-1), previousGame, message.game, generation);
+        animation.finish(generation !== state.generation);
+      } catch {
+        if (generation === state.generation) state.cancelAnimation?.();
+      }
+      if (generation !== state.generation) return;
+    }
+    state.game = message.game;
+    state.history = message.history;
+    state.legalMoves = message.legalMoves;
+    state.sanHistory = message.game.sanHistory || [];
+    state.busy = room.pendingRevision !== null;
+    if (!state.busy) showFeedback("");
+    render();
+  }
+
+  function sendOnline(type, move = {}) {
+    if (!room.transport?.send({ ...move, type, revision: room.revision })) return;
+    room.pendingRevision = room.revision;
+    state.busy = true;
+    clearBoardSelection();
+    lockExistingBoard(true);
+    renderPanel();
+    showFeedback({ move: "Sending move…", draw: "Claiming draw…", resign: "Resigning…" }[type]);
+  }
+
+  async function copyRoomLink(input, feedback, message) {
+    try {
+      await navigator.clipboard.writeText(input.value);
+      feedback.textContent = message;
+    } catch {
+      input.focus();
+      input.select();
+      feedback.textContent = "Copy the selected link.";
+    }
+  }
+
   async function initialize() {
     const generation = beginGeneration();
     state.busy = true;
@@ -582,7 +877,7 @@
   }
 
   async function handleSquareClick(square) {
-    if (state.busy || isTerminal()) return;
+    if (!canMove()) return;
     if (state.selectedSquare) {
       if (square === state.selectedSquare) {
         state.selectedSquare = null;
@@ -634,7 +929,11 @@
   }
 
   async function submitMove(move) {
-    if (state.busy || isTerminal()) return;
+    if (!canMove()) return;
+    if (room) {
+      sendOnline("move", move);
+      return;
+    }
     const generation = beginGeneration();
     const previousGame = state.game;
     state.busy = true;
@@ -709,6 +1008,11 @@
   }
 
   async function startNewGame() {
+    if (room) {
+      if (room.opponentJoined && !isTerminal() && !window.confirm("Leave this room and create a new one?")) return;
+      window.location.assign("play.html?online=new");
+      return;
+    }
     if (state.busy) return;
     if (state.game?.moveCount > 0 && !window.confirm("Start a new game? You won't be able to return to this game from this tab.")) return;
     const generation = beginGeneration();
@@ -739,10 +1043,14 @@
   }
 
   async function endGame(action) {
-    if (state.busy || isTerminal()) return;
-    if (action === "draw" && !state.game.canClaimDraw) return;
+    if (action === "draw" && (!canMove() || !state.game.canClaimDraw)) return;
+    if (action === "resign" && !canResign()) return;
     if (action === "resign" &&
-        !window.confirm(`${state.game.activeColor === "WHITE" ? "White" : "Black"} resigns. End this game?`)) return;
+        !window.confirm(`${colorName(room?.color || state.game.activeColor)} resigns. End this game?`)) return;
+    if (room) {
+      sendOnline(action);
+      return;
+    }
 
     const generation = beginGeneration();
     state.busy = true;
@@ -787,12 +1095,26 @@
   elements.resign.addEventListener("click", () => void endGame("resign"));
   elements.flipBoard.addEventListener("click", () => {
     state.flipped = !state.flipped;
-    elements.flipBoard.setAttribute("aria-pressed", String(state.flipped));
     render();
   });
   elements.promotionDialog.addEventListener("close", () => {
     if (state.game && !state.busy) render();
   });
 
-  void initialize();
+  if (room) {
+    elements.copyInvite.addEventListener("click", () =>
+      void copyRoomLink(elements.inviteLink, elements.inviteFeedback, "Invite link copied."));
+    elements.copyRejoin.addEventListener("click", () =>
+      void copyRoomLink(elements.rejoinLink, elements.rejoinFeedback, "Private rejoin link copied."));
+    window.addEventListener("pagehide", () => {
+      room.transport?.disconnect();
+      room.transport = null;
+    });
+    window.addEventListener("pageshow", (event) => {
+      if (event.persisted && room.connection !== "unavailable") openRoom();
+    });
+    openRoom();
+  } else {
+    void initialize();
+  }
 })();

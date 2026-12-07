@@ -12,6 +12,7 @@ Repository: https://github.com/md2004sameer/Chess
 - Insufficient-material detection for a defined subset of positions.
 - Move history in coordinate form and generated Standard Algebraic Notation (SAN).
 - A REST API for independent games, legal moves, draw claims, resignation, and move history.
+- Private online rooms with WebSocket updates, invite links, and persistent rejoin links.
 - A static browser UI with legal-destination hints, promotion choices, board flipping, game status, and move history.
 - Unit and API tests, including perft counts for established reference positions.
 - Dockerfile and Docker Compose configuration.
@@ -23,7 +24,7 @@ The engine is not a chess-playing AI. It does not evaluate moves strategically o
 | Area | Technology |
 |---|---|
 | Language | Java 21 |
-| Backend | Spring Boot 4.1.1, Spring MVC |
+| Backend | Spring Boot 4.1.1, Spring MVC, Spring WebSocket |
 | Build | Gradle Wrapper 9.8.1 |
 | Dependency management | Spring Dependency Management 1.1.7 |
 | Tests | JUnit Jupiter, Spring MVC test support, JUnit Platform |
@@ -239,11 +240,15 @@ The included frontend uses the relative API path `api/games` and is served by th
 
 ## Browser frontend
 
-Open `http://localhost:8080/` after starting the Spring Boot application. The interface supports two people playing on one device; it does not provide network multiplayer or a computer opponent.
+Open `http://localhost:8080/` after starting the Spring Boot application.
 
-The board and game panel are rendered by `src/main/resources/static/app.js`, styled by `styles.css`, and defined in `index.html`. Legal destinations come from the API rather than a second rules implementation in the browser. The UI includes promotion selection, board flipping, claim-draw and resign actions, check and terminal-state messages, and SAN move history.
+- **Create a room** to play online as White. Copy the invite and send it to a friend, who joins as Black. Use separate tabs to try it on one machine. On separate devices, use the same server address that both players can reach when creating and opening the invite.
+- **Join a room** by opening the invite or pasting its link or ID on the landing page. Each player can use **Save rejoin link** in the game panel to recover their own seat later, even in a new browser.
+- **Play locally** to share a board on one device. A tab resumes its current local game on reload whenever the server still has it.
 
-The current game UUID is kept in the tab's `sessionStorage`. Reloading a tab attempts to reopen that game. Starting a new game replaces the stored UUID. Because the server does not persist games, a restart loses game state; if a saved UUID is no longer found, the frontend creates a new game.
+The board includes legal destinations, captured pieces, an active-player indicator, check highlights, promotion choices, board flipping, draw claims, resignation, and SAN move history in both modes. Online play waits for both players and pauses moves when one disconnects. Each private rejoin link grants access to one seat. Save your own link and share the separate invite link with your opponent.
+
+Online rooms use `/ws/chess` on the same host as the page. The server validates the seat, turn, and position before applying a move, saves the result to `./data/rooms`, then sends the updated board, legal moves, and history to both players. Online rooms survive process restarts using the same data directory. Local REST games live in memory.
 
 ## Run locally
 
@@ -307,6 +312,14 @@ docker compose down
 ```
 
 The Dockerfile uses a Java 21 JDK image to build the JAR and a Java 21 JRE image to run it as a non-root user.
+
+### Serve from an existing HTTPS host
+
+Run one instance of the JAR or Docker image behind the host's TLS proxy. Forward HTTP and WebSocket upgrades to the same port, preserve the public host, and send the usual `X-Forwarded-Proto`, `X-Forwarded-For`, and `X-Forwarded-Port` headers. If deploying under a path such as `/chess`, set `SERVER_SERVLET_CONTEXT_PATH=/chess` and forward that path intact.
+
+Set `CHESS_ROOM_DATA_DIR` to a writable directory on persistent storage. For Docker, mount the directory or volume where the container user `10001` can write. Open the public HTTPS page before creating an invite so its link uses the public address and the client connects over secure WebSockets.
+
+Render's Free web service clears local files on restart, redeploy, or idle spin-down. Rejoin links on that plan work while the room files remain on the running instance.
 
 ## Tests
 
@@ -376,8 +389,8 @@ The perft tests compare generated legal-move-tree counts with reference values. 
 
 ## Limitations and possible next steps
 
-- Games and their move history are stored in memory. A server restart clears them, and multiple application instances would not share game state.
-- The API has no authentication, persistence, matchmaking, or multiplayer coordination. The browser UI is for two players sharing one device.
+- Local REST games are stored in memory. Online rooms use a persistent directory and are designed for a single application instance.
+- Online play uses private, two-seat invite rooms with no accounts or public matchmaking.
 - Insufficient-material detection does not cover every theoretical dead position.
 - Chess clocks, undo, FEN/PGN import and export, and a computer opponent are possible future additions, not current features.
 - No `LICENSE` file is present in the inspected repository tree. Check licensing before redistributing or reusing the code.

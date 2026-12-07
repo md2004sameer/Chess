@@ -12,12 +12,12 @@ import com.sameer.chess.model.Position;
 
 /** Applies a previously validated move to its game state. */
 public final class MoveExecutor {
-    /** Callers must validate first; use Game.play(). */
-    public void execute(GameState state, Move move) {
-        applyUnchecked(state, move);
+    /** Applies a legal move and returns the captured piece, if any. */
+    public Piece execute(GameState state, Move move) {
+        return applyUnchecked(state, move);
     }
 
-    void applyUnchecked(GameState state, Move move) {
+    Piece applyUnchecked(GameState state, Move move) {
         Board board = state.getBoard();
         Piece moving = board.getPiece(move.from());
         if (moving == null) {
@@ -64,6 +64,7 @@ public final class MoveExecutor {
         if (moving.color() == Color.BLACK) state.incrementFullmoveNumber();
         state.setActiveColor(state.getActiveColor().opposite());
         state.setStatus(GameStatus.ACTIVE);
+        return captured;
     }
 
     private void updateCastlingRights(CastlingRights rights, Piece moving,
