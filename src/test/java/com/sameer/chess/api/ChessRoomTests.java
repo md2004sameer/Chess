@@ -52,9 +52,6 @@ class ChessRoomTests {
             JsonNode waiting = white.receive("state");
             assertEquals("WHITE", waiting.path("color").asString());
             assertFalse(waiting.path("opponentJoined").asBoolean());
-            white.send(Map.of("type", "name", "name", " Knight "));
-            white.receive("name-saved");
-            assertEquals("Knight", white.receive("state").path("whiteName").asString());
             guest.enter("resume", roomId, UUID.randomUUID());
             assertEquals("INVALID_REJOIN", guest.receive("error").path("code").asString());
             white.move(0, "e2", "e4");
@@ -76,13 +73,6 @@ class ChessRoomTests {
             assertEquals(1, blackState.path("revision").asLong());
             assertEquals(whiteState.path("game"), blackState.path("game"));
             assertEquals("e4", blackState.at("/game/sanHistory/0").asString());
-            black.send(Map.of("type", "review", "ply", 0));
-            JsonNode start = black.receive("position").path("position");
-            assertEquals(0, start.path("ply").asInt());
-            assertEquals("PAWN", start.at("/board/6/4/type").asString());
-            assertTrue(start.at("/board/4/4").isNull());
-            guest.send(Map.of("type", "review", "ply", 0));
-            assertEquals("JOIN_REQUIRED", guest.receive("error").path("code").asString());
 
             HttpRequest rest = HttpRequest.newBuilder(
                     URI.create("http://localhost:" + port + "/api/games/" + roomId + "/resign"))
@@ -113,7 +103,6 @@ class ChessRoomTests {
             RoomStore.Snapshot snapshot = new RoomStore(json, roomData.toString()).load(roomId);
             assertEquals(2, snapshot.revision());
             assertEquals("e4", snapshot.history().getFirst().to());
-            assertEquals("Knight", snapshot.whiteName());
             assertEquals(com.sameer.chess.model.Color.WHITE, snapshot.resignedColor());
         }
     }

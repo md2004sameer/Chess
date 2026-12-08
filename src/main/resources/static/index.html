@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#f6f3ea">
   <meta name="description" content="Play chess with a friend in a private online room or share a board on the same device.">
   <meta property="og:type" content="website">
@@ -40,21 +40,20 @@
   <main class="landing-hero landing-container">
     <div class="landing-content">
       <h1>Make your<br><em>next move.</em></h1>
-      <p class="landing-intro">Send a private room link to a friend, or take turns on one device with local play.</p>
+      <p class="landing-intro">Play chess with a friend in a private online room, or share a board on the same device.</p>
       <div class="landing-actions">
         <a class="landing-button landing-button-primary" href="play.html?online=new">Create a room <span aria-hidden="true">↗</span></a>
         <a class="landing-button landing-button-secondary" href="play.html">Play locally</a>
       </div>
 
-      <form id="room-invite" class="join-form" action="play.html" novalidate>
+      <form id="room-invite" class="join-form" action="play.html">
         <label for="room-input">Have an invite?</label>
         <div class="join-field">
-          <input id="room-input" name="room" type="text" placeholder="Paste a link or room code" required
+          <input id="room-input" name="room" type="text" placeholder="Paste a link or room ID" required
                  autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="join-error">
           <button type="submit">Join game <span aria-hidden="true">→</span></button>
         </div>
         <p id="join-error" class="join-error" role="status"></p>
-        <p id="join-code" class="join-code" role="status" hidden>Room code <code></code></p>
       </form>
       <a id="resume-room" class="resume-room" hidden>Resume online game <span aria-hidden="true">→</span></a>
     </div>

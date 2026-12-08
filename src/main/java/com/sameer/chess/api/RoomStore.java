@@ -57,7 +57,7 @@ final class RoomStore {
     }
 
     record Snapshot(String whiteSeatHash, String blackSeatHash, List<MoveDto> history,
-                    boolean drawClaimed, Color resignedColor, String whiteName, String blackName) {
+                    boolean drawClaimed, Color resignedColor) {
         Snapshot {
             Objects.requireNonNull(whiteSeatHash);
             history = List.copyOf(history);
@@ -69,19 +69,6 @@ final class RoomStore {
 
         boolean hasSeat(Color color) {
             return color == Color.WHITE || blackSeatHash != null;
-        }
-
-        Snapshot reserveBlack(String seatHash) {
-            return new Snapshot(whiteSeatHash, seatHash, history, drawClaimed, resignedColor, whiteName, blackName);
-        }
-
-        Snapshot updateGame(List<MoveDto> moves, boolean claimed, Color resigned) {
-            return new Snapshot(whiteSeatHash, blackSeatHash, moves, claimed, resigned, whiteName, blackName);
-        }
-
-        Snapshot withName(Color color, String name) {
-            return new Snapshot(whiteSeatHash, blackSeatHash, history, drawClaimed, resignedColor,
-                    color == Color.WHITE ? name : whiteName, color == Color.BLACK ? name : blackName);
         }
     }
 }

@@ -1,6 +1,6 @@
 # Chess Engine
 
-A Java 21 chess rules engine with a Spring Boot REST API and a browser interface for local and online two-player games. The browser handles presentation. The engine generates legal moves, applies accepted moves, tracks game history, and evaluates the position after each move.
+A Java 21 chess rules engine with a Spring Boot REST API and a browser-based, two-player chess interface. The browser handles presentation; the engine generates legal moves, applies accepted moves, tracks game history, and evaluates the position after each move.
 
 Repository: https://github.com/md2004sameer/Chess
 
@@ -12,7 +12,7 @@ Repository: https://github.com/md2004sameer/Chess
 - Insufficient-material detection for a defined subset of positions.
 - Move history in coordinate form and generated Standard Algebraic Notation (SAN).
 - A REST API for independent games, legal moves, draw claims, resignation, and move history.
-- Private online rooms with WebSocket updates, invite links, and reconnection.
+- Private online rooms with WebSocket updates, invite links, and persistent rejoin links.
 - A static browser UI with legal-destination hints, promotion choices, board flipping, game status, and move history.
 - Unit and API tests, including perft counts for established reference positions.
 - Dockerfile and Docker Compose configuration.
@@ -33,97 +33,15 @@ The engine is not a chess-playing AI. It does not evaluate moves strategically o
 
 The frontend has no separate package manager or build step. The Spring Boot application serves the files in `src/main/resources/static`.
 
-## Architecture
+## Architecture and design diagrams
 
-The core chess packages are separate from Spring's HTTP layer. The API translates JSON into domain values and maps results back to DTOs; the engine itself works with game state, board positions, and moves.
+The diagrams are split by purpose so each can be opened and previewed independently.
 
-```mermaid
-flowchart TD
-    Host["ChessApplication / Spring Boot host"]
-    Browser["Browser UI: HTML, CSS, JavaScript"]
-    Controller["GameController"]
-    Service["GameService"]
-    Registry["UUID-keyed in-memory game sessions"]
-    Game["Game and GameState"]
-    Validator["MoveValidator and LegalMoveCollector"]
-    Generator["MoveGenerator and piece generators"]
-    Attack["AttackDetector and CastlingChecker"]
-    Executor["MoveExecutor"]
-    Evaluator["GameStatusEvaluator"]
-    Board["Board and model values"]
+- [System architecture](docs/architecture.md) — browser, Spring Boot API, game-session registry, and chess engine layers.
+- [Application class diagram](docs/class-diagram.md) — API controllers, service/session management, DTOs, domain objects, and API errors.
+- [Chess engine class diagram](docs/chess-engine-class-diagram.md) — `Game`, `GameState`, move validation/execution, status evaluation, move generators, board, and rule-model relationships.
 
-    Host -->|serves static files| Browser
-    Browser -->|HTTP and JSON| Controller
-    Host --> Controller
-    Controller --> Service
-    Service --> Registry
-    Registry --> Game
-    Game --> Validator
-    Validator --> Generator
-    Validator --> Attack
-    Validator --> Executor
-    Game --> Executor
-    Game --> Evaluator
-    Evaluator --> Validator
-    Evaluator --> Attack
-    Game --> Board
-    Validator --> Board
-    Executor --> Board
-```
-
-### Main responsibilities
-
-| Package or class | Responsibility |
-|---|---|
-| `ChessApplication` | Starts the Spring Boot host. |
-| `api.GameController` | Defines the HTTP endpoints under `/api/games`. |
-| `api.GameService` | Creates and looks up games, synchronizes operations per game, validates request data, and maps engine values to API DTOs. |
-| `api.ChessRoomHandler` | Assigns online seats and broadcasts server-validated game state and presence over WebSockets. |
-| `api.dto` | Defines the request, game, piece, move, and error JSON shapes. |
-| `api.error` | Maps expected client errors to HTTP status codes and stable error codes. |
-| `board.Board` | Stores the 8x8 grid. It does not decide whether a move is legal. |
-| `game.Game` | Coordinates move validation, execution, move history, SAN, repetition tracking, draw claims, and game status. |
-| `game.GameState` | Holds the board, side to move, castling rights, en-passant target, move counters, and status. |
-| `model` | Defines values such as `Piece`, `Position`, `Move`, `Color`, `CastlingRights`, and `GameStatus`. |
-| `movegen` | Generates pseudo-legal moves for each piece type. |
-| `engine.MoveValidator` | Checks coordinates, ownership and turn, movement patterns, promotion, castling, and king safety. |
-| `engine.AttackDetector` | Determines whether a square is attacked and whether a king is in check. |
-| `engine.MoveExecutor` | Applies a validated move and updates turn, castling rights, en-passant metadata, and counters. |
-| `engine.GameStatusEvaluator` | Detects checkmate, stalemate, and implemented automatic draw conditions. |
-
-### Move execution
-
-The game validates a move before applying it to the live state. King-safety checks execute candidates against a copied state, so a rejected move does not partially change the current game. The service also synchronizes operations on the same game session to prevent two requests from successfully playing the same turn.
-
-```mermaid
-sequenceDiagram
-    participant Client as Browser or API client
-    participant Controller as GameController
-    participant Service as GameService
-    participant Game as Game
-    participant Validator as MoveValidator
-    participant Executor as MoveExecutor
-    participant Evaluator as GameStatusEvaluator
-
-    Client->>Controller: POST /api/games/{gameId}/moves
-    Controller->>Service: playMove(gameId, request)
-    Service->>Service: Parse request and find game session
-    Service->>Game: play(move)
-    Game->>Validator: validate(state, move)
-    Validator-->>Game: Validation result
-    alt Move is rejected
-        Game-->>Service: Rejected MoveResult
-        Service-->>Controller: IllegalMoveException
-        Controller-->>Client: 422 ILLEGAL_MOVE
-    else Move is accepted
-        Game->>Executor: Apply validated move
-        Game->>Game: Record move, SAN, and repetition count
-        Game->>Evaluator: Evaluate resulting position
-        Game-->>Service: Accepted MoveResult
-        Service-->>Controller: GameDto
-        Controller-->>Client: 200 game snapshot
-    end
-```
+Each diagram is a separate Mermaid Markdown file. GitHub renders the diagrams when opened; in VS Code, open a file and use `Cmd+Shift+V` on macOS or `Ctrl+Shift+V` on Windows/Linux.
 
 ## Chess rules and state
 
@@ -351,7 +269,7 @@ cd Chess
 ./gradlew bootRun
 ```
 
-The application listens on port 8080 by default. Set `PORT` to use a different port.
+The application listens on port 8080 by default.
 
 - Browser UI: http://localhost:8080/
 - API root: http://localhost:8080/api/games
@@ -394,7 +312,6 @@ docker compose down
 ```
 
 The Dockerfile uses a Java 21 JDK image to build the JAR and a Java 21 JRE image to run it as a non-root user.
-Compose mounts the `chess-data` volume at `/app/data` so online rooms survive container replacement.
 
 ### Serve from an existing HTTPS host
 
@@ -449,7 +366,7 @@ The perft tests compare generated legal-move-tree counts with reference values. 
 └── src
     ├── main
     │   ├── java/com/sameer/chess
-    │   │   ├── api/       # REST API, WebSocket rooms, DTOs, error mapping, CORS
+    │   │   ├── api/       # REST controller, service, DTOs, error mapping, CORS
     │   │   ├── board/     # 8x8 board representation
     │   │   ├── engine/    # validation, attacks, execution, status evaluation
     │   │   ├── game/      # game lifecycle, state, history, draw rules
@@ -457,7 +374,10 @@ The perft tests compare generated legal-move-tree counts with reference values. 
     │   │   └── movegen/   # per-piece pseudo-legal move generators
     │   └── resources
     │       ├── application.properties
-    │       └── static/    # Landing page, game board, and WebSocket client
+    │       └── static/
+    │           ├── index.html
+    │           ├── styles.css
+    │           └── app.js
     └── test/java/com/sameer/chess/
         ├── api/
         ├── engine/

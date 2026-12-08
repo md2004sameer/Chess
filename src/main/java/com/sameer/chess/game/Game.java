@@ -32,7 +32,6 @@ public final class Game {
     private final List<Move> history = new ArrayList<>();
     private final List<String> sanHistory = new ArrayList<>();
     private final List<Piece> capturedPieces = new ArrayList<>();
-    private final List<PositionSnapshot> positions = new ArrayList<>();
     private final Map<String, Integer> repetitionCounts = new HashMap<>();
 
     public Game() {
@@ -72,17 +71,6 @@ public final class Game {
     public List<Piece> getCapturedPieces() {
         return List.copyOf(capturedPieces);
     }
-
-    public PositionSnapshot positionAfter(int ply) {
-        PositionSnapshot position = positions.get(ply);
-        return new PositionSnapshot(position.board().copy(), position.activeColor(), position.status(), position.captureCount());
-    }
-
-    private void rememberPosition() {
-        positions.add(new PositionSnapshot(board(), activeColor(), status(), capturedPieces.size()));
-    }
-
-    public record PositionSnapshot(Board board, Color activeColor, GameStatus status, int captureCount) {}
 
     public List<Move> getLegalMoves() {
         return isOver() ? List.of() : moveValidator.generateLegalMoves(state);

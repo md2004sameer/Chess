@@ -109,7 +109,6 @@
   background: #fbf9f3;
 }
 .join-field:focus-within { border-color: #547050; }
-.join-field:has([aria-invalid="true"]) { border-color: #a53e30; box-shadow: 0 0 0 1px #a53e30; }
 .join-field input {
   width: 100%;
   min-width: 0;
@@ -137,8 +136,6 @@
 .join-field button:hover { background: #e9ece0; }
 .join-error { margin: 6px 0 0; color: #9c3c30; font-size: 13px; }
 .join-error:empty { margin: 0; }
-.join-code { margin-top: 8px; color: var(--forest); font-size: 12px; line-height: 1.35; }
-.join-code code { font-weight: 700; overflow-wrap: anywhere; }
 .resume-room:not([hidden]) { display: inline-block; margin-top: 14px; }
 .landing :focus-visible { outline: 2px solid #547050; outline-offset: 3px; }
 .landing .join-field input:focus-visible { outline-offset: -2px; }
@@ -161,11 +158,10 @@
   .landing-container { width: calc(100% - 72px); }
 }
 @media (max-width: 720px) {
-  .landing-container { width: calc(100% - max(20px, env(safe-area-inset-left)) - max(20px, env(safe-area-inset-right))); }
-  .landing-header { min-height: 64px; padding-top: env(safe-area-inset-top); }
+  .landing-container { width: calc(100% - 40px); }
+  .landing-header { min-height: 64px; }
   .landing-hero { grid-template-columns: 1fr; gap: 28px; padding-block: 36px 28px; }
   .landing h1 { font-size: clamp(53px, 11vw, 80px); }
   .landing-intro { margin-top: 18px; }
   .landing-photo img { aspect-ratio: 4 / 3; object-fit: cover; }
-  .join-field input { font-size: 16px; }
 }

@@ -24,7 +24,6 @@ import com.sameer.chess.api.dto.GameDto;
 import com.sameer.chess.api.RoomStore.Snapshot;
 import com.sameer.chess.api.dto.MoveDto;
 import com.sameer.chess.api.dto.MoveRequest;
-import com.sameer.chess.api.dto.PositionDto;
 import com.sameer.chess.api.error.ApiException;
 import com.sameer.chess.game.Game;
 import com.sameer.chess.model.Color;
@@ -71,7 +70,6 @@ public final class ChessRoomHandler extends TextWebSocketHandler {
             case "ping" -> client.send(PONG);
             case "create", "join", "resume" -> enter(client, command);
             case "move", "draw", "resign" -> play(client, command);
-            case "review", "name" -> roomDetails(client, command);
             default -> client.send(problem("INVALID_REQUEST", "Unknown room action."));
         }
     }
@@ -107,7 +105,8 @@ public final class ChessRoomHandler extends TextWebSocketHandler {
             } else if (!create && seatHash.equals(room.saved.blackSeatHash())) {
                 color = Color.BLACK;
             } else if (join && !room.saved.hasSeat(Color.BLACK)) {
-                Snapshot reserved = room.saved.reserveBlack(seatHash);
+                Snapshot reserved = new Snapshot(room.saved.whiteSeatHash(), seatHash,
+                        room.saved.history(), room.saved.drawClaimed(), room.saved.resignedColor());
                 try {
                     store.save(room.id, reserved);
                     room.saved = reserved;
@@ -140,7 +139,7 @@ public final class ChessRoomHandler extends TextWebSocketHandler {
             Snapshot snapshot = store.load(id);
             if (snapshot == null) {
                 if (!create) return null;
-                snapshot = new Snapshot(seatHash, null, List.of(), false, null, null, null);
+                snapshot = new Snapshot(seatHash, null, List.of(), false, null);
                 store.save(id, snapshot);
             }
             room = new Room(id, snapshot);
@@ -187,8 +186,8 @@ public final class ChessRoomHandler extends TextWebSocketHandler {
                 client.send(problem(exception.code(), exception.getMessage()));
                 return;
             }
-            Snapshot updated = room.saved.updateGame(GameService.moveHistory(room.game),
-                    command.type().equals("draw"), resigning ? color : null);
+            Snapshot updated = new Snapshot(room.saved.whiteSeatHash(), room.saved.blackSeatHash(),
+                    GameService.moveHistory(room.game), command.type().equals("draw"), resigning ? color : null);
             try {
                 store.save(room.id, updated);
                 room.saved = updated;
@@ -201,48 +200,10 @@ public final class ChessRoomHandler extends TextWebSocketHandler {
         }
     }
 
-    private void roomDetails(Client client, Command command) {
-        Membership membership = client.membership;
-        if (membership == null) {
-            client.send(problem("JOIN_REQUIRED", "Join a room first."));
-            return;
-        }
-        Room room = membership.room();
-        synchronized (room) {
-            if (!client.session.isOpen() || !room.connections.get(membership.color()).contains(client)) return;
-            if (command.type().equals("review")) {
-                try {
-                    PositionDto position = GameService.position(room.game, command.ply());
-                    client.send(json.writeValueAsString(new Review("position", position)));
-                } catch (ApiException exception) {
-                    client.send(problem("REVIEW_FAILED", exception.getMessage()));
-                }
-                return;
-            }
-            String name = command.name() == null ? "" : command.name().strip();
-            if (name.length() > 24 || name.chars().anyMatch(Character::isISOControl)) {
-                client.send(problem("INVALID_NAME", "Enter a name of up to 24 characters."));
-                return;
-            }
-            Snapshot renamed = room.saved.withName(membership.color(), name.isBlank() ? null : name);
-            try {
-                store.save(room.id, renamed);
-                room.saved = renamed;
-            } catch (IOException | JacksonException exception) {
-                LOG.error("Could not save player name in room {}", room.id, exception);
-                client.send(problem("NAME_SAVE_FAILED", "The name could not be saved. Please try again."));
-                return;
-            }
-            client.send(json.writeValueAsString(Map.of("type", "name-saved")));
-            broadcast(room);
-        }
-    }
-
     @Override
     public void afterConnectionClosed(WebSocketSession session, CloseStatus status) {
         Client client = (Client) session.getAttributes().get(CLIENT_ATTRIBUTE);
-        if (client == null) return;
-        Membership membership = client.membership;
+        Membership membership = client == null ? null : client.membership;
         if (membership == null) return;
         Room room = membership.room();
         synchronized (room) {
@@ -265,8 +226,7 @@ public final class ChessRoomHandler extends TextWebSocketHandler {
             Color color = entry.getKey();
             String message = json.writeValueAsString(new RoomState("state", color,
                     room.saved.hasSeat(color.opposite()), room.connected(color.opposite()),
-                    room.saved.revision(), game, legalMoves, room.saved.history(), room.saved.resignedColor(),
-                    room.saved.whiteName(), room.saved.blackName()));
+                    room.saved.revision(), game, legalMoves, room.saved.history(), room.saved.resignedColor()));
             for (Client client : List.copyOf(entry.getValue())) {
                 client.send(message);
             }
@@ -302,15 +262,13 @@ public final class ChessRoomHandler extends TextWebSocketHandler {
     }
 
     private record Command(String type, UUID roomId, UUID token, Long revision,
-                           String from, String to, String promotion, Integer ply, String name) {}
-
-    private record Review(String type, PositionDto position) {}
+                           String from, String to, String promotion) {}
 
     private record Problem(String type, String code, String message) {}
 
     private record RoomState(String type, Color color, boolean opponentJoined, boolean opponentConnected,
                              long revision, GameDto game, List<MoveDto> legalMoves, List<MoveDto> history,
-                             Color resignedColor, String whiteName, String blackName) {}
+                             Color resignedColor) {}
 
     private record Membership(Room room, Color color) {}
 

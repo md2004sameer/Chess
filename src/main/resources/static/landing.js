@@ -3,7 +3,6 @@ import { LAST_ROOM_KEY, parseRoomLink, roomUrl } from "./room.js";
 const form = document.querySelector("#room-invite");
 const input = document.querySelector("#room-input");
 const error = document.querySelector("#join-error");
-const code = document.querySelector("#join-code");
 const resume = document.querySelector("#resume-room");
 
 function showResumeLink() {
@@ -15,30 +14,19 @@ function showResumeLink() {
 window.addEventListener("pageshow", showResumeLink);
 showResumeLink();
 
-function validate(required = false) {
-  const link = parseRoomLink(input.value);
-  const invalid = !link && (required || input.value.trim().length > 0);
-  const message = invalid ? "Enter a Square One invite link, rejoin link, or room code." : "";
-  if (error.textContent !== message) error.textContent = message;
-  if (invalid) {
-    input.setAttribute("aria-invalid", "true");
-  } else {
-    input.removeAttribute("aria-invalid");
-  }
-  code.hidden = !link;
-  if (link) {
-    const detail = code.querySelector("code");
-    const value = link.searchParams.get("room");
-    if (detail.textContent !== value) detail.textContent = value;
-  }
-  return link;
-}
-
 form.addEventListener("submit", (event) => {
   event.preventDefault();
-  const link = validate(true);
-  if (link) window.location.assign(link);
-  else input.focus();
+  const link = parseRoomLink(input.value);
+  if (!link) {
+    error.textContent = "Enter a Square One invite link, rejoin link, or room ID.";
+    input.setAttribute("aria-invalid", "true");
+    input.focus();
+    return;
+  }
+  window.location.assign(link);
 });
 
-input.addEventListener("input", () => validate());
+input.addEventListener("input", () => {
+  error.textContent = "";
+  input.removeAttribute("aria-invalid");
+});
