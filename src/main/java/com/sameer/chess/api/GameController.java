@@ -13,6 +13,7 @@ import org.springframework.web.bind.annotation.RestController;
 import com.sameer.chess.api.dto.GameDto;
 import com.sameer.chess.api.dto.MoveDto;
 import com.sameer.chess.api.dto.MoveRequest;
+import com.sameer.chess.api.dto.PositionDto;
 
 /** HTTP endpoints for creating and operating independent chess games. */
 @RestController
@@ -38,6 +39,11 @@ public final class GameController {
     @GetMapping("/{gameId}/legal-moves")
     public List<MoveDto> getLegalMoves(@PathVariable("gameId") UUID gameId) {
         return gameService.getLegalMoves(gameId);
+    }
+
+    @GetMapping("/{gameId}/positions/{ply}")
+    public PositionDto getPosition(@PathVariable("gameId") UUID gameId, @PathVariable("ply") int ply) {
+        return gameService.getPosition(gameId, ply);
     }
 
     @PostMapping("/{gameId}/moves")

@@ -1,0 +1,357 @@
+package com.sameer.chess.api;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.EnumMap;
+import java.util.HashSet;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Component;
+import org.springframework.web.socket.CloseStatus;
+import org.springframework.web.socket.TextMessage;
+import org.springframework.web.socket.WebSocketSession;
+import org.springframework.web.socket.handler.ConcurrentWebSocketSessionDecorator;
+import org.springframework.web.socket.handler.TextWebSocketHandler;
+import com.sameer.chess.api.dto.GameDto;
+import com.sameer.chess.api.RoomStore.Snapshot;
+import com.sameer.chess.api.dto.MoveDto;
+import com.sameer.chess.api.dto.MoveRequest;
+import com.sameer.chess.api.dto.PositionDto;
+import com.sameer.chess.api.error.ApiException;
+import com.sameer.chess.game.Game;
+import com.sameer.chess.model.Color;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.json.JsonMapper;
+
+/** Owns online rooms and serializes seat changes, game actions, and broadcasts within each room. */
+@Component
+public final class ChessRoomHandler extends TextWebSocketHandler {
+    private static final Logger LOG = LoggerFactory.getLogger(ChessRoomHandler.class);
+    private static final String CLIENT_ATTRIBUTE = ChessRoomHandler.class.getName() + ".client";
+    private static final String PONG = "{\"type\":\"pong\"}";
+    private final Map<UUID, Room> rooms = new ConcurrentHashMap<>();
+    private final JsonMapper json;
+    private final RoomStore store;
+
+    ChessRoomHandler(JsonMapper json, RoomStore store) {
+        this.json = json;
+        this.store = store;
+    }
+
+    @Override
+    public void afterConnectionEstablished(WebSocketSession session) {
+        session.setTextMessageSizeLimit(2048);
+        session.getAttributes().put(CLIENT_ATTRIBUTE, new Client(
+                new ConcurrentWebSocketSessionDecorator(session, 5000, 128 * 1024)));
+    }
+
+    @Override
+    protected void handleTextMessage(WebSocketSession session, TextMessage message) {
+        Client client = (Client) session.getAttributes().get(CLIENT_ATTRIBUTE);
+        Command command;
+        try {
+            command = json.readValue(message.getPayload(), Command.class);
+        } catch (JacksonException exception) {
+            client.send(problem("INVALID_REQUEST", "Send a valid JSON room message."));
+            return;
+        }
+        if (command == null || command.type() == null) {
+            client.send(problem("INVALID_REQUEST", "A message type is required."));
+            return;
+        }
+        switch (command.type()) {
+            case "ping" -> client.send(PONG);
+            case "create", "join", "resume" -> enter(client, command);
+            case "move", "draw", "resign" -> play(client, command);
+            case "review", "name" -> roomDetails(client, command);
+            default -> client.send(problem("INVALID_REQUEST", "Unknown room action."));
+        }
+    }
+
+    private void enter(Client client, Command command) {
+        if (client.membership != null) {
+            client.send(problem("ALREADY_JOINED", "This connection already belongs to a room."));
+            return;
+        }
+        if (command.roomId() == null || command.token() == null) {
+            client.send(problem("INVALID_REQUEST", "A room ID and player token are required."));
+            return;
+        }
+        boolean create = command.type().equals("create");
+        boolean join = command.type().equals("join");
+        String seatHash = hashSeat(command.token());
+        Room room;
+        try {
+            room = openRoom(command.roomId(), create, seatHash);
+        } catch (IOException | RuntimeException exception) {
+            storageFailure(client, command.roomId(), exception);
+            return;
+        }
+        if (room == null) {
+            client.send(problem("ROOM_NOT_FOUND", "This room is no longer available. Ask for a new invite."));
+            return;
+        }
+        synchronized (room) {
+            if (!client.session.isOpen()) return;
+            Color color;
+            if (seatHash.equals(room.saved.whiteSeatHash())) {
+                color = Color.WHITE;
+            } else if (!create && seatHash.equals(room.saved.blackSeatHash())) {
+                color = Color.BLACK;
+            } else if (join && !room.saved.hasSeat(Color.BLACK)) {
+                Snapshot reserved = room.saved.reserveBlack(seatHash);
+                try {
+                    store.save(room.id, reserved);
+                    room.saved = reserved;
+                } catch (IOException | JacksonException exception) {
+                    storageFailure(client, room.id, exception);
+                    return;
+                }
+                color = Color.BLACK;
+            } else {
+                if (command.type().equals("resume")) {
+                    client.send(problem("INVALID_REJOIN", "This private rejoin link does not match a player seat."));
+                } else {
+                    client.send(problem("ROOM_FULL", "Both seats in this room are reserved. Ask for a new invite."));
+                }
+                return;
+            }
+            client.membership = new Membership(room, color);
+            if (client.session.isOpen()) room.connections.get(color).add(client);
+            broadcast(room);
+        }
+    }
+
+    private Room openRoom(UUID id, boolean create, String seatHash) throws IOException {
+        Room room = rooms.get(id);
+        if (room != null) return room;
+        // Serialize first load and creation so a concurrent join cannot overwrite a reservation.
+        synchronized (rooms) {
+            room = rooms.get(id);
+            if (room != null) return room;
+            Snapshot snapshot = store.load(id);
+            if (snapshot == null) {
+                if (!create) return null;
+                snapshot = new Snapshot(seatHash, null, List.of(), false, null, null, null);
+                store.save(id, snapshot);
+            }
+            room = new Room(id, snapshot);
+            rooms.put(id, room);
+            return room;
+        }
+    }
+
+    private void play(Client client, Command command) {
+        Membership membership = client.membership;
+        if (membership == null) {
+            client.send(problem("JOIN_REQUIRED", "Join a room before playing."));
+            return;
+        }
+        Room room = membership.room();
+        Color color = membership.color();
+        synchronized (room) {
+            if (!room.connections.get(color).contains(client) || !client.session.isOpen()) return;
+            if (command.revision() == null || command.revision() != room.saved.revision()) {
+                client.send(problem("STALE_POSITION", "The position changed. Try again from the updated board."));
+                return;
+            }
+            boolean resigning = command.type().equals("resign");
+            if (!room.saved.hasSeat(Color.BLACK)) {
+                client.send(problem("WAITING_FOR_OPPONENT", "Wait for your opponent to join."));
+                return;
+            }
+            if (!resigning && !room.connected(color.opposite())) {
+                client.send(problem("OPPONENT_OFFLINE", "Wait for your opponent to reconnect."));
+                return;
+            }
+            if (!resigning && room.game.activeColor() != color) {
+                client.send(problem("NOT_YOUR_TURN", "It is your opponent's turn."));
+                return;
+            }
+            try {
+                switch (command.type()) {
+                    case "move" -> GameService.playMove(room.game,
+                            GameService.toMove(new MoveRequest(command.from(), command.to(), command.promotion())));
+                    case "draw" -> GameService.claimDraw(room.game);
+                    case "resign" -> GameService.resign(room.game);
+                }
+            } catch (ApiException exception) {
+                client.send(problem(exception.code(), exception.getMessage()));
+                return;
+            }
+            Snapshot updated = room.saved.updateGame(GameService.moveHistory(room.game),
+                    command.type().equals("draw"), resigning ? color : null);
+            try {
+                store.save(room.id, updated);
+                room.saved = updated;
+            } catch (IOException | JacksonException exception) {
+                room.game = restoreGame(room.saved);
+                storageFailure(client, room.id, exception);
+                return;
+            }
+            broadcast(room);
+        }
+    }
+
+    private void roomDetails(Client client, Command command) {
+        Membership membership = client.membership;
+        if (membership == null) {
+            client.send(problem("JOIN_REQUIRED", "Join a room first."));
+            return;
+        }
+        Room room = membership.room();
+        synchronized (room) {
+            if (!client.session.isOpen() || !room.connections.get(membership.color()).contains(client)) return;
+            if (command.type().equals("review")) {
+                try {
+                    PositionDto position = GameService.position(room.game, command.ply());
+                    client.send(json.writeValueAsString(new Review("position", position)));
+                } catch (ApiException exception) {
+                    client.send(problem("REVIEW_FAILED", exception.getMessage()));
+                }
+                return;
+            }
+            String name = command.name() == null ? "" : command.name().strip();
+            if (name.length() > 24 || name.chars().anyMatch(Character::isISOControl)) {
+                client.send(problem("INVALID_NAME", "Enter a name of up to 24 characters."));
+                return;
+            }
+            Snapshot renamed = room.saved.withName(membership.color(), name.isBlank() ? null : name);
+            try {
+                store.save(room.id, renamed);
+                room.saved = renamed;
+            } catch (IOException | JacksonException exception) {
+                LOG.error("Could not save player name in room {}", room.id, exception);
+                client.send(problem("NAME_SAVE_FAILED", "The name could not be saved. Please try again."));
+                return;
+            }
+            client.send(json.writeValueAsString(Map.of("type", "name-saved")));
+            broadcast(room);
+        }
+    }
+
+    @Override
+    public void afterConnectionClosed(WebSocketSession session, CloseStatus status) {
+        Client client = (Client) session.getAttributes().get(CLIENT_ATTRIBUTE);
+        if (client == null) return;
+        Membership membership = client.membership;
+        if (membership == null) return;
+        Room room = membership.room();
+        synchronized (room) {
+            room.connections.get(membership.color()).remove(client);
+            client.membership = null;
+            broadcast(room);
+        }
+    }
+
+    @Override
+    public void handleTransportError(WebSocketSession session, Throwable exception) throws IOException {
+        if (session.isOpen()) session.close(CloseStatus.SERVER_ERROR);
+    }
+
+    private void broadcast(Room room) {
+        GameDto game = GameService.toGameDto(room.id, room.game);
+        List<MoveDto> legalMoves = GameService.legalMoves(room.game);
+        for (var entry : room.connections.entrySet()) {
+            if (entry.getValue().isEmpty()) continue;
+            Color color = entry.getKey();
+            String message = json.writeValueAsString(new RoomState("state", color,
+                    room.saved.hasSeat(color.opposite()), room.connected(color.opposite()),
+                    room.saved.revision(), game, legalMoves, room.saved.history(), room.saved.resignedColor(),
+                    room.saved.whiteName(), room.saved.blackName()));
+            for (Client client : List.copyOf(entry.getValue())) {
+                client.send(message);
+            }
+        }
+    }
+
+    private String problem(String code, String message) {
+        return json.writeValueAsString(new Problem("error", code, message));
+    }
+
+    private void storageFailure(Client client, UUID id, Exception exception) {
+        LOG.error("Could not read or save online room {}", id, exception);
+        client.send(problem("ROOM_STORAGE", "The room could not be loaded or saved. Please try again."));
+    }
+
+    private static String hashSeat(UUID token) {
+        try {
+            byte[] bytes = token.toString().getBytes(StandardCharsets.US_ASCII);
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
+        } catch (NoSuchAlgorithmException exception) {
+            throw new IllegalStateException(exception);
+        }
+    }
+
+    private static Game restoreGame(Snapshot snapshot) {
+        Game game = Game.newGame();
+        for (MoveDto move : snapshot.history()) {
+            GameService.playMove(game, GameService.toMove(new MoveRequest(move.from(), move.to(), move.promotion())));
+        }
+        if (snapshot.drawClaimed()) GameService.claimDraw(game);
+        if (snapshot.resignedColor() != null) GameService.resign(game);
+        return game;
+    }
+
+    private record Command(String type, UUID roomId, UUID token, Long revision,
+                           String from, String to, String promotion, Integer ply, String name) {}
+
+    private record Review(String type, PositionDto position) {}
+
+    private record Problem(String type, String code, String message) {}
+
+    private record RoomState(String type, Color color, boolean opponentJoined, boolean opponentConnected,
+                             long revision, GameDto game, List<MoveDto> legalMoves, List<MoveDto> history,
+                             Color resignedColor, String whiteName, String blackName) {}
+
+    private record Membership(Room room, Color color) {}
+
+    private static final class Room {
+        private final UUID id;
+        private final Map<Color, Set<Client>> connections = new EnumMap<>(Color.class);
+        private Game game;
+        private Snapshot saved;
+
+        private Room(UUID id, Snapshot saved) {
+            this.id = id;
+            this.saved = saved;
+            game = restoreGame(saved);
+            connections.put(Color.WHITE, new HashSet<>());
+            connections.put(Color.BLACK, new HashSet<>());
+        }
+
+        private boolean connected(Color color) {
+            return connections.get(color).stream().anyMatch(client -> client.session.isOpen());
+        }
+    }
+
+    private static final class Client {
+        private final ConcurrentWebSocketSessionDecorator session;
+        private volatile Membership membership;
+
+        private Client(ConcurrentWebSocketSessionDecorator session) {
+            this.session = session;
+        }
+
+        private void send(String message) {
+            if (!session.isOpen()) return;
+            try {
+                session.sendMessage(new TextMessage(message));
+            } catch (IOException | IllegalStateException exception) {
+                try {
+                    session.close(CloseStatus.SERVER_ERROR);
+                } catch (IOException ignored) {
+                    // A failed transport will also be removed by the close callback.
+                }
+            }
+        }
+    }
+}

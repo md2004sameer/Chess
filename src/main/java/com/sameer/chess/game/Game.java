@@ -13,6 +13,7 @@ import com.sameer.chess.board.Board;
 import com.sameer.chess.model.Color;
 import com.sameer.chess.model.GameStatus;
 import com.sameer.chess.model.Move;
+import com.sameer.chess.model.Piece;
 import com.sameer.chess.model.PieceType;
 import com.sameer.chess.model.Position;
 import com.sameer.chess.model.ValidationResult;
@@ -30,6 +31,8 @@ public final class Game {
     private final ThreefoldRepetitionRule threefoldRule = new ThreefoldRepetitionRule();
     private final List<Move> history = new ArrayList<>();
     private final List<String> sanHistory = new ArrayList<>();
+    private final List<Piece> capturedPieces = new ArrayList<>();
+    private final List<PositionSnapshot> positions = new ArrayList<>();
     private final Map<String, Integer> repetitionCounts = new HashMap<>();
 
     public Game() {
@@ -50,6 +53,7 @@ public final class Game {
         statusEvaluator = new GameStatusEvaluator(moveValidator, attackDetector);
         repetitionCounts.put(positionKey(), 1);
         this.state.setStatus(statusEvaluator.evaluate(this.state, 1));
+        rememberPosition();
     }
 
     /** Returns a snapshot that callers can inspect without mutating this game. */
@@ -64,6 +68,21 @@ public final class Game {
     public List<String> getSanHistory() {
         return List.copyOf(sanHistory);
     }
+
+    public List<Piece> getCapturedPieces() {
+        return List.copyOf(capturedPieces);
+    }
+
+    public PositionSnapshot positionAfter(int ply) {
+        PositionSnapshot position = positions.get(ply);
+        return new PositionSnapshot(position.board().copy(), position.activeColor(), position.status(), position.captureCount());
+    }
+
+    private void rememberPosition() {
+        positions.add(new PositionSnapshot(board(), activeColor(), status(), capturedPieces.size()));
+    }
+
+    public record PositionSnapshot(Board board, Color activeColor, GameStatus status, int captureCount) {}
 
     public List<Move> getLegalMoves() {
         return isOver() ? List.of() : moveValidator.generateLegalMoves(state);
@@ -107,7 +126,8 @@ public final class Game {
         }
 
         String san = sanFor(move);
-        moveExecutor.execute(state, move);
+        Piece captured = moveExecutor.execute(state, move);
+        if (captured != null) capturedPieces.add(captured);
         history.add(move);
         String positionKey = positionKey();
         Integer previousRepetitions = repetitionCounts.get(positionKey);
@@ -117,6 +137,7 @@ public final class Game {
         if (state.getStatus() == GameStatus.CHECK) san += "+";
         if (state.getStatus() == GameStatus.CHECKMATE) san += "#";
         sanHistory.add(san);
+        rememberPosition();
         return new MoveResult(true, "Move accepted.", state.getStatus());
     }
 
