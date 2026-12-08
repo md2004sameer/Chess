@@ -85,6 +85,24 @@ public final class GameService {
         }
     }
 
+    public PositionDto getPosition(UUID gameId, int ply) {
+        GameSession session = findSession(gameId);
+        synchronized (session) {
+            return position(session.game, ply);
+        }
+    }
+
+    static PositionDto position(Game game, Integer ply) {
+        if (ply == null || ply < 0 || ply > game.getSanHistory().size()) {
+            throw new InvalidRequestException("Choose a position in the recorded game.");
+        }
+        var position = game.positionAfter(ply);
+        List<PieceDto> captures = game.getCapturedPieces().subList(0, position.captureCount()).stream()
+                .map(GameService::toPieceDto).toList();
+        return new PositionDto(ply, position.activeColor().name(), position.status().name(),
+                toBoard(position.board()), captures);
+    }
+
     static void playMove(Game game, Move move) {
         if (game.isOver()) throw gameEnded(game);
         MoveResult result = game.play(move);
@@ -159,6 +177,18 @@ public final class GameService {
 
     static GameDto toGameDto(UUID gameId, Game game) {
         Board board = game.board();
+        return new GameDto(
+                gameId.toString(),
+                game.status().name(),
+                game.activeColor().name(),
+                toBoard(board),
+                game.getHistory().size(),
+                game.canClaimDraw(),
+                game.getSanHistory(),
+                game.getCapturedPieces().stream().map(GameService::toPieceDto).toList());
+    }
+
+    private static List<List<PieceDto>> toBoard(Board board) {
         List<List<PieceDto>> rows = new ArrayList<>(8);
         for (int row = 0; row < 8; row++) {
             List<PieceDto> cells = new ArrayList<>(8);
@@ -168,15 +198,7 @@ public final class GameService {
             }
             rows.add(cells);
         }
-        return new GameDto(
-                gameId.toString(),
-                game.status().name(),
-                game.activeColor().name(),
-                rows,
-                game.getHistory().size(),
-                game.canClaimDraw(),
-                game.getSanHistory(),
-                game.getCapturedPieces().stream().map(GameService::toPieceDto).toList());
+        return rows;
     }
 
     private static PieceDto toPieceDto(Piece piece) {

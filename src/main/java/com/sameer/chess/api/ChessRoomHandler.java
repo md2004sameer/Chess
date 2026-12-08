@@ -203,7 +203,8 @@ public final class ChessRoomHandler extends TextWebSocketHandler {
     @Override
     public void afterConnectionClosed(WebSocketSession session, CloseStatus status) {
         Client client = (Client) session.getAttributes().get(CLIENT_ATTRIBUTE);
-        Membership membership = client == null ? null : client.membership;
+        if (client == null) return;
+        Membership membership = client.membership;
         if (membership == null) return;
         Room room = membership.room();
         synchronized (room) {
