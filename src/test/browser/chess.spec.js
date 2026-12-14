@@ -108,10 +108,11 @@ test("checkmate, review, PGN, sound preference and new game", async ({ page }) =
 });
 
 test("small screens and zoomed layouts fit without horizontal scrolling", async ({ page }) => {
-  for (const width of [320, 390, 640, 1024]) {
-    await page.setViewportSize({ width, height: 844 });
-    for (const path of ["/", "/play.html?online=new"]) {
-      await page.goto(path);
+  // Exercise responsive reflow without creating a new match for every viewport.
+  for (const path of ["/", "/play.html?online=new"]) {
+    await page.goto(path);
+    for (const width of [320, 390, 640, 1024]) {
+      await page.setViewportSize({ width, height: 844 });
       if (path !== "/") {
         await expect(page.locator(".square")).toHaveCount(64);
         const board = await page.locator("#board").boundingBox();
