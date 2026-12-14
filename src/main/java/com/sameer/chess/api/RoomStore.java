@@ -10,27 +10,43 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
+import java.time.Instant;
 import java.util.List;
 import java.util.Objects;
+import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 import com.sameer.chess.api.dto.MoveDto;
 import com.sameer.chess.model.Color;
 import tools.jackson.databind.json.JsonMapper;
 
-/** Persists each room as one snapshot on the server's data volume. */
+/** Persists each room as one snapshot in PostgreSQL or a local directory. */
 @Component
 final class RoomStore {
     private final JsonMapper json;
     private final Path directory;
+    private final PostgresRooms database;
 
-    RoomStore(JsonMapper json, @Value("${app.rooms.directory}") String directory) {
+    @Autowired
+    RoomStore(JsonMapper json, @Value("${app.rooms.directory}") String directory,
+              Optional<PostgresRooms> database) {
         this.json = json;
         this.directory = Path.of(directory);
+        this.database = database.orElse(null);
+    }
+
+    RoomStore(JsonMapper json, String directory) {
+        this(json, directory, Optional.empty());
     }
 
     Snapshot load(UUID id) throws IOException {
+        if (database != null) {
+            String payload = database.read(id);
+            return payload == null ? null : Objects.requireNonNull(json.readValue(payload, Snapshot.class));
+        }
         byte[] bytes;
         try {
             bytes = Files.readAllBytes(file(id));
@@ -41,6 +57,10 @@ final class RoomStore {
     }
 
     void save(UUID id, Snapshot snapshot) throws IOException {
+        if (database != null) {
+            database.write(id, json.writeValueAsString(snapshot));
+            return;
+        }
         byte[] bytes = json.writeValueAsBytes(snapshot);
         Files.createDirectories(directory);
         Path temporary = Files.createTempFile(directory, "room-", ".tmp");
@@ -52,12 +72,30 @@ final class RoomStore {
         }
     }
 
+    void expire(Instant cutoff, Set<UUID> retained) throws IOException {
+        if (database != null) {
+            database.expire(cutoff, retained);
+            return;
+        }
+        if (!Files.isDirectory(directory)) return;
+        try (var paths = Files.newDirectoryStream(directory, "*.json")) {
+            for (Path path : paths) {
+                String name = path.getFileName().toString();
+                if (!name.matches("[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\\.json")) continue;
+                if (!retained.contains(UUID.fromString(name.substring(0, 36)))
+                        && Files.getLastModifiedTime(path).toInstant().isBefore(cutoff)) {
+                    Files.deleteIfExists(path);
+                }
+            }
+        }
+    }
+
     private Path file(UUID id) {
         return directory.resolve(id + ".json");
     }
 
     record Snapshot(String whiteSeatHash, String blackSeatHash, List<MoveDto> history,
-                    boolean drawClaimed, Color resignedColor) {
+                    boolean drawClaimed, Color resignedColor, String whiteName, String blackName) {
         Snapshot {
             Objects.requireNonNull(whiteSeatHash);
             history = List.copyOf(history);
@@ -69,6 +107,19 @@ final class RoomStore {
 
         boolean hasSeat(Color color) {
             return color == Color.WHITE || blackSeatHash != null;
+        }
+
+        Snapshot reserveBlack(String seatHash) {
+            return new Snapshot(whiteSeatHash, seatHash, history, drawClaimed, resignedColor, whiteName, blackName);
+        }
+
+        Snapshot updateGame(List<MoveDto> moves, boolean claimed, Color resigned) {
+            return new Snapshot(whiteSeatHash, blackSeatHash, moves, claimed, resigned, whiteName, blackName);
+        }
+
+        Snapshot withName(Color color, String name) {
+            return new Snapshot(whiteSeatHash, blackSeatHash, history, drawClaimed, resignedColor,
+                    color == Color.WHITE ? name : whiteName, color == Color.BLACK ? name : blackName);
         }
     }
 }

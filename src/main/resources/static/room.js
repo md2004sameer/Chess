@@ -12,8 +12,34 @@ export function roomUrl(roomId, rejoinToken = null) {
   return url;
 }
 
+// Ten base32 characters encode a random 50-bit invite. Seat tokens stay full UUIDs.
+const alphabet = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
+const codePrefix = "53514f4e-4500-4000-";
+
+function codeId(bits) {
+  const hex = bits.toString(16).padStart(13, "0");
+  return codePrefix + "800" + hex.slice(0, 1) + "-" + hex.slice(1);
+}
+
+export function newInviteId() {
+  const bytes = crypto.getRandomValues(new Uint32Array(2));
+  return codeId((BigInt(bytes[0] & 0x3ffff) << 32n) | BigInt(bytes[1]));
+}
+
+export function roomCode(id) {
+  if (!id.startsWith(codePrefix + "800") || !/[0-3]/.test(id[22])) return id;
+  let bits = BigInt("0x" + id[22] + id.slice(24));
+  let code = "";
+  for (let i = 0; i < 10; i++, bits >>= 5n) code = alphabet[Number(bits & 31n)] + code;
+  return code.slice(0, 5) + "-" + code.slice(5);
+}
+
 export function parseRoomLink(value) {
   const input = value.trim();
+  const code = input.toUpperCase().replace(/[ -]/g, "");
+  if (code.length === 10 && [...code].every(char => alphabet.includes(char))) {
+    return roomUrl(codeId([...code].reduce((n, char) => n * 32n + BigInt(alphabet.indexOf(char)), 0n)));
+  }
   const roomId = normalizeRoomId(input);
   if (roomId) return roomUrl(roomId);
   try {

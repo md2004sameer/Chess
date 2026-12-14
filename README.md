@@ -243,12 +243,12 @@ The included frontend uses the relative API path `api/games` and is served by th
 Open `http://localhost:8080/` after starting the Spring Boot application.
 
 - **Create a room** to play online as White. Copy the invite and send it to a friend, who joins as Black. Use separate tabs to try it on one machine. On separate devices, use the same server address that both players can reach when creating and opening the invite.
-- **Join a room** by opening the invite or pasting its link or ID on the landing page. Each player can use **Save rejoin link** in the game panel to recover their own seat later, even in a new browser.
+- **Join a room** by opening the invite or pasting its link, short code or ID on the landing page. Each player can use **Private rejoin link** in the game panel to recover their own seat later, even in a new browser.
 - **Play locally** to share a board on one device. A tab resumes its current local game on reload whenever the server still has it.
 
 The board includes legal destinations, captured pieces, an active-player indicator, check highlights, promotion choices, board flipping, draw claims, resignation, and SAN move history in both modes. Online play waits for both players and pauses moves when one disconnects. Each private rejoin link grants access to one seat. Save your own link and share the separate invite link with your opponent.
 
-Online rooms use `/ws/chess` on the same host as the page. The server validates the seat, turn, and position before applying a move, saves the result to `./data/rooms`, then sends the updated board, legal moves, and history to both players. Online rooms survive process restarts using the same data directory. Local REST games live in memory.
+Online rooms use `/ws/chess` on the same host as the page. The server validates the seat, turn, and position before applying a move, saves the result to PostgreSQL or the configured directory, then sends the updated board, legal moves, and history to both players. Use the arrow keys and Enter to play. Escape cancels a selection or premove. Choose a move in history to replay the game. The match panel includes names, sound and PGN export. Both players must agree to an online rematch. It swaps colors and creates new private seat links.
 
 ## Run locally
 
@@ -317,13 +317,19 @@ The Dockerfile uses a Java 21 JDK image to build the JAR and a Java 21 JRE image
 
 Run one instance of the JAR or Docker image behind the host's TLS proxy. Forward HTTP and WebSocket upgrades to the same port, preserve the public host, and send the usual `X-Forwarded-Proto`, `X-Forwarded-For`, and `X-Forwarded-Port` headers. If deploying under a path such as `/chess`, set `SERVER_SERVLET_CONTEXT_PATH=/chess` and forward that path intact.
 
-Set `CHESS_ROOM_DATA_DIR` to a writable directory on persistent storage. For Docker, mount the directory or volume where the container user `10001` can write. Open the public HTTPS page before creating an invite so its link uses the public address and the client connects over secure WebSockets.
+For durable online games, run [001_rooms.sql](db/migrations/001_rooms.sql) once on the direct PostgreSQL connection. Give the application role SELECT, INSERT, UPDATE and DELETE on `chess_rooms`. Set `CHESS_JDBC_URL` to a pooled JDBC URL such as `jdbc:postgresql://HOST/neondb?sslmode=verify-full&sslfactory=org.postgresql.ssl.DefaultJavaSSLFactory`. Supply `CHESS_JDBC_USER` and `CHESS_JDBC_PASSWORD` through the hosting secret settings. The app checks the schema on startup.
 
-Render's Free web service clears local files on restart, redeploy, or idle spin-down. Rejoin links on that plan work while the room files remain on the running instance.
+Without a database the default is `./data/rooms`. Set `CHESS_ROOM_DATA_DIR` to a writable directory on persistent storage. For Docker, mount the directory or volume where the container user `10001` can write. Open the public HTTPS page before creating an invite so its link uses the public address and the client connects over secure WebSockets.
+
+Render's Free web service clears local files on restart, redeploy, or idle spin-down. Use PostgreSQL for rejoin across deployments. File snapshots are not automatically imported. Online snapshots expire after 30 days without updates when no longer cached. Disconnected rooms leave memory after 30 minutes. Local games expire after 24 hours idle or a restart.
+
+Use `GET /health` for HTTP liveness. It returns `{"status":"UP"}` without waking the database. Each address can make up to 600 API requests and WebSocket messages per minute, including up to 30 game creations or rematch requests. REST returns HTTP 429 with Retry-After when limited.
 
 ## Tests
 
-Run all tests:
+Run the Java tests with `./gradlew test`. Set `CHESS_TEST_JDBC_URL`, `CHESS_TEST_USER` and `CHESS_TEST_PASSWORD` for the PostgreSQL test using a disposable migrated database. To run the browser checks against a fresh JAR, run `./gradlew bootJar`, `npm ci`, `npx playwright install` and `npm test`. CI runs both suites using a temporary PostgreSQL service.
+
+Run the Java suite:
 
 ```bash
 ./gradlew test
@@ -389,8 +395,8 @@ The perft tests compare generated legal-move-tree counts with reference values. 
 
 ## Limitations and possible next steps
 
-- Local REST games are stored in memory. Online rooms use a persistent directory and are designed for a single application instance.
+- Local REST games are stored in memory. Online rooms use PostgreSQL or a directory and are designed for a single application instance.
 - Online play uses private, two-seat invite rooms with no accounts or public matchmaking.
 - Insufficient-material detection does not cover every theoretical dead position.
-- Chess clocks, undo, FEN/PGN import and export, and a computer opponent are possible future additions, not current features.
+- Chess clocks, undo, FEN support, PGN import, and a computer opponent are possible future additions, not current features.
 - No `LICENSE` file is present in the inspected repository tree. Check licensing before redistributing or reusing the code.

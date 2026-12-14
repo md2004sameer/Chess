@@ -25,6 +25,11 @@ class GameControllerTests {
     private MockMvc mockMvc;
 
     @Test
+    void healthIsIndependentOfGames() throws Exception {
+        mockMvc.perform(get("/health")).andExpect(status().isOk()).andExpect(jsonPath("$.status").value("UP"));
+    }
+
+    @Test
     void createsAndReadsGameSnapshotsWithExplicitBoardShape() throws Exception {
         MvcResult created = mockMvc.perform(post("/api/games"))
                 .andExpect(status().isCreated())

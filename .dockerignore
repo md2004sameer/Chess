@@ -4,3 +4,7 @@ build
 .idea
 .vscode
 data
+
+.local-only
+node_modules
+.env*

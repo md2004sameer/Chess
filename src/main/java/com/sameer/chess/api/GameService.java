@@ -1,10 +1,12 @@
 package com.sameer.chess.api;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import com.sameer.chess.api.dto.GameDto;
 import com.sameer.chess.api.dto.MoveDto;
@@ -133,11 +135,24 @@ public final class GameService {
         return game.getHistory().stream().map(GameService::toMoveDto).toList();
     }
 
+    @Scheduled(fixedDelay = 600000)
+    void removeIdleGames() {
+        long cutoff = System.nanoTime() - Duration.ofHours(24).toNanos();
+        games.forEach((id, session) -> {
+            if (session.lastUsed < cutoff) {
+                games.computeIfPresent(id, (key, current) -> current.lastUsed < cutoff ? null : current);
+            }
+        });
+    }
+
     private GameSession findSession(UUID gameId) {
         if (gameId == null) {
             throw new InvalidRequestException("A game UUID is required.");
         }
-        GameSession session = games.get(gameId);
+        GameSession session = games.computeIfPresent(gameId, (id, existing) -> {
+            existing.lastUsed = System.nanoTime();
+            return existing;
+        });
         if (session == null) {
             throw new GameNotFoundException(gameId);
         }
@@ -217,6 +232,7 @@ public final class GameService {
 
     private static final class GameSession {
         private final Game game;
+        private volatile long lastUsed = System.nanoTime();
 
         private GameSession(Game game) {
             this.game = game;

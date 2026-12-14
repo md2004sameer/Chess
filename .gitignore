@@ -6,3 +6,9 @@ build/
 *.log
 .DS_Store
 /data/
+
+.local-only/
+node_modules/
+playwright-report/
+test-results/
+.env*
