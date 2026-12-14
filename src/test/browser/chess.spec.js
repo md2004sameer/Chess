@@ -115,11 +115,13 @@ test("small screens and zoomed layouts fit without horizontal scrolling", async 
       await page.setViewportSize({ width, height: 844 });
       if (path !== "/") {
         await expect(page.locator(".square")).toHaveCount(64);
-        const board = await page.locator("#board").boundingBox();
-        expect(board.width).toBeGreaterThan(width < 600 ? width * 0.90 : 380);
-        expect(Math.abs(board.width - board.height)).toBeLessThan(2);
+        await expect(async () => {
+          const board = await page.locator("#board").boundingBox();
+          expect(board.width).toBeGreaterThan(width < 600 ? width * 0.90 : 380);
+          expect(Math.abs(board.width - board.height)).toBeLessThan(2);
+        }).toPass({ timeout: 3000 });
       }
-      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+      await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
     }
   }
 });
