@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#f6f3ea">
-  <meta name="description" content="Play chess with a friend in a private online room or share a board on the same device.">
+  <meta name="theme-color" content="#202321">
+  <meta name="description" content="Play against Stockfish, invite a friend online or take turns on one device.">
   <link rel="icon" href="knight.svg" type="image/svg+xml">
   <link rel="canonical" href="https://chess.orbitbot.in/">
   <meta property="og:url" content="https://chess.orbitbot.in/">
@@ -13,18 +13,18 @@
   <meta name="twitter:image" content="https://chess.orbitbot.in/chess-hero.webp">
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="Square One">
-  <meta property="og:title" content="Square One Chess | Play with a friend">
-  <meta property="og:description" content="Play chess with a friend in a private online room or share a board on the same device.">
+  <meta property="og:title" content="Square One Chess | Play friends or Stockfish">
+  <meta property="og:description" content="Play against Stockfish, invite a friend online or take turns on one device.">
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="Square One Chess | Play with a friend">
-  <meta name="twitter:description" content="Play chess with a friend in a private online room or share a board on the same device.">
-  <title>Square One Chess | Play with a friend</title>
+  <meta name="twitter:title" content="Square One Chess | Play friends or Stockfish">
+  <meta name="twitter:description" content="Play against Stockfish, invite a friend online or take turns on one device.">
+  <title>Square One Chess | Play friends or Stockfish</title>
   <script type="application/ld+json">
     {
       "@context": "https://schema.org",
       "@type": "WebApplication",
       "name": "Square One Chess",
-      "description": "A free two-player chess game with private online rooms and a shared-board mode.",
+      "description": "Free chess with Stockfish, private online rooms and a shared board.",
       "url": "https://chess.orbitbot.in/",
       "image": "https://chess.orbitbot.in/chess-hero.webp",
       "applicationCategory": "GameApplication",
@@ -32,48 +32,110 @@
       "isAccessibleForFree": true
     }
   </script>
+  <script>
+    try {
+      if (localStorage.getItem("square-one.theme") === "light") document.documentElement.dataset.theme = "light";
+    } catch {}
+  </script>
   <link rel="stylesheet" href="styles.css">
   <link rel="stylesheet" href="landing.css">
   <script type="module" src="landing.js"></script>
 </head>
 <body class="landing">
-  <header class="landing-header landing-container">
+  <header class="site-header">
     <a class="brand" href="./" aria-label="Square One home">
-      <span class="brand-mark" aria-hidden="true">♞</span>
+      <img src="knight.svg" alt="" width="32" height="32">
       <span>square<span class="brand-accent">one</span></span>
     </a>
-    <a class="header-link" href="#room-invite">Join a room <span aria-hidden="true">↗</span></a>
+    <button id="theme" type="button" aria-label="Dark mode" aria-pressed="false">
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <path class="moon" d="M21 13A9 9 0 0 1 11 3a9 9 0 1 0 10 10Z"/>
+        <g class="sun"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></g>
+      </svg>
+    </button>
   </header>
-
-  <main class="landing-hero landing-container">
-    <div class="landing-content">
-      <h1>Make your<br><em>next move.</em></h1>
-      <p class="landing-intro">Send a private room link to a friend, or take turns on one device with local play.</p>
-      <div class="landing-actions">
-        <a class="landing-button landing-button-primary" href="play.html?online=new">Create a room <span aria-hidden="true">↗</span></a>
-        <a class="landing-button landing-button-secondary" href="play.html">Play locally</a>
+  <main class="landing-main">
+    <div id="preview" class="board" aria-hidden="true"></div>
+    <section class="landing-content" aria-labelledby="page-title">
+      <h1 id="page-title">Play chess</h1>
+      <div class="resume-list">
+        <a id="resume-room" class="resume-room" hidden>
+          <span aria-hidden="true">♞</span><span>Online game<small></small></span><strong>Resume →</strong>
+        </a>
+        <a id="resume-computer" class="resume-room" href="play.html?computer" hidden>
+          <span aria-hidden="true">♜</span><span>Computer game<small></small></span><strong>Resume →</strong>
+        </a>
+        <a id="resume-local" class="resume-room" href="play.html" hidden>
+          <span aria-hidden="true">♟</span><span>Local game<small></small></span><strong>Resume →</strong>
+        </a>
       </div>
-
-      <form id="room-invite" class="join-form" action="play.html" novalidate>
-        <label for="room-input">Have an invite?</label>
-        <div class="join-field">
-          <input id="room-input" name="room" type="text" placeholder="Paste a link or room code" required
-                 autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="join-error">
-          <button type="submit">Join game <span aria-hidden="true">→</span></button>
-        </div>
-        <p id="join-error" class="join-error" role="status"></p>
-        <p id="join-code" class="join-code" role="status" hidden>Room code <code></code></p>
-      </form>
-      <a id="resume-room" class="resume-room" hidden>Resume online game <span aria-hidden="true">→</span></a>
-    </div>
-
-    <figure class="landing-photo">
-      <img src="chess-hero.webp" width="1080" height="1080" alt="A light and a dark wooden knight facing each other on a chessboard" fetchpriority="high">
-    </figure>
+      <div class="landing-actions">
+        <button class="button button-primary" id="play-computer" type="button" aria-haspopup="dialog">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="4" width="20" height="13" rx="2"/><path d="M12 17v4m-4 0h8"/></svg>
+          Play vs computer
+        </button>
+        <button class="button button-secondary" id="create-room" type="button" aria-haspopup="dialog">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="4"/><path d="M2 20v-2a5 5 0 0 1 5-5h4a5 5 0 0 1 5 5v2M19 7v6m-3-3h6"/></svg>
+          Play a friend
+        </button>
+        <a class="button button-secondary" id="play-local" href="play.html">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 12h18M12 3v18"/><path d="M4 4h7v7H4zm9 9h7v7h-7z" fill="currentColor"/></svg>
+          Share one device
+        </a>
+        <button class="text-button" id="open-join" aria-haspopup="dialog" type="button">Join a game</button>
+      </div>
+    </section>
   </main>
+  <dialog id="join-dialog" aria-labelledby="join-title">
+    <form method="dialog"><button class="icon-button result-dismiss" aria-label="Close join dialog">×</button></form>
+    <h2 id="join-title">Join a game</h2>
+    <form id="room-invite" class="join-form" action="play.html" novalidate>
+      <label class="sr-only" for="room-input">Link or code</label>
+      <div class="join-field">
+        <input id="room-input" name="room" type="text" placeholder="Link or code" required autofocus
+               autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="join-hint join-error" enterkeyhint="go">
+        <button id="paste" type="button" hidden>Paste</button>
+        <button id="join" type="submit">Join <span aria-hidden="true">→</span></button>
+      </div>
+      <p id="join-hint">Paste an invite link or enter a code like <code>ABCDE-FGHJK</code>.</p>
+      <p id="join-error" class="join-error" role="status"></p>
+      <p id="join-code" class="join-code" role="status" hidden></p>
+    </form>
+  </dialog>
 
-  <footer class="landing-footer landing-container">
-    <p>Built with ❤️ by <a href="https://www.linkedin.com/in/sameerog/" target="_blank" rel="noopener noreferrer">Sameer</a></p>
+  <dialog id="setup" aria-labelledby="setup-title" aria-describedby="setup-help">
+    <form id="setup-form">
+      <button id="close-setup" class="icon-button result-dismiss" type="button" aria-label="Close room setup">×</button>
+      <h2 id="setup-title">Play a friend</h2>
+      <p id="setup-help">Start a private room and send an invite.</p>
+      <label for="host-name">Your name <span>(optional)</span></label>
+      <input id="host-name" maxlength="24" autocomplete="nickname" placeholder="Display name" autofocus>
+      <label for="difficulty" hidden>Difficulty</label>
+      <select id="difficulty" aria-describedby="practice-note" hidden></select>
+      <fieldset>
+        <legend>Play as</legend>
+        <div class="choice-row">
+          <label><input type="radio" name="side" value="WHITE" checked><span><b aria-hidden="true">♔</b>White</span></label>
+          <label><input type="radio" name="side" value="BLACK"><span><b aria-hidden="true">♚</b>Black</span></label>
+          <label><input type="radio" name="side" value="RANDOM"><span><b aria-hidden="true">⇄</b>Random</span></label>
+        </div>
+      </fieldset>
+      <label for="minutes">Time per player</label>
+      <select id="minutes" aria-describedby="clock-note">
+        <option value="0">No timer</option>
+        <option value="3">3 minutes</option>
+        <option value="5">5 minutes</option>
+        <option value="10">10 minutes</option>
+        <option value="15">15 minutes</option>
+      </select>
+      <p id="clock-note" hidden>The clock starts when both players connect and keeps running if you leave.</p>
+      <p id="practice-note" hidden>Untimed practice includes hints and takebacks.</p>
+      <button class="button button-primary" type="submit">Create room</button>
+    </form>
+  </dialog>
+  <div id="loading" role="status" hidden></div>
+  <footer class="landing-footer">
+    <p>By <a href="https://www.linkedin.com/in/sameerog/" target="_blank" rel="noopener noreferrer">Sameer</a></p>
   </footer>
 </body>
 </html>

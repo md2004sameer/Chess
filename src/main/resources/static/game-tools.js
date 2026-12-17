@@ -1,6 +1,6 @@
 export function exportGame(game, names, resignedColor) {
   const losing = resignedColor || game.activeColor;
-  const result = ["RESIGNED", "CHECKMATE"].includes(game.status)
+  const result = ["RESIGNED", "CHECKMATE", "TIMEOUT"].includes(game.status)
     ? (losing === "WHITE" ? "0-1" : "1-0")
     : (game.status.startsWith("DRAW_") || game.status === "STALEMATE" ? "1/2-1/2" : "*");
   const tags = {

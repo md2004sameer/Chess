@@ -14,6 +14,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ThreadLocalRandom;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -98,10 +99,15 @@ public final class ChessRoomHandler extends TextWebSocketHandler {
         }
         boolean create = command.type().equals("create");
         boolean join = command.type().equals("join");
+        Preferences preferences = command.preferences() == null ? new Preferences("WHITE", 0, "") : command.preferences();
+        if (create && !preferences.valid()) {
+            client.send(problem("INVALID_PREFERENCES", "Check the player name, color and time limit."));
+            return;
+        }
         String seatHash = hashSeat(command.token());
         Room room;
         try {
-            room = openRoom(command.roomId(), create, seatHash);
+            room = openRoom(command.roomId(), create, seatHash, preferences);
         } catch (IOException | RuntimeException exception) {
             storageFailure(client, command.roomId(), exception);
             return;
@@ -113,35 +119,42 @@ public final class ChessRoomHandler extends TextWebSocketHandler {
         synchronized (room) {
             if (!client.session.isOpen()) return;
             Color color;
-            if (seatHash.equals(room.saved.whiteSeatHash())) {
+            Snapshot next = room.saved;
+            if (seatHash.equals(next.whiteSeatHash())) {
                 color = Color.WHITE;
-            } else if (!create && seatHash.equals(room.saved.blackSeatHash())) {
+            } else if (seatHash.equals(next.blackSeatHash())) {
                 color = Color.BLACK;
-            } else if (join && !room.saved.hasSeat(Color.BLACK)) {
-                Snapshot reserved = room.saved.reserveBlack(seatHash);
-                try {
-                    store.save(room.id, reserved);
-                    room.saved = reserved;
-                } catch (IOException | JacksonException exception) {
-                    storageFailure(client, room.id, exception);
-                    return;
-                }
-                color = Color.BLACK;
+            } else if (join && (!next.hasSeat(Color.WHITE) || !next.hasSeat(Color.BLACK))) {
+                color = next.hasSeat(Color.WHITE) ? Color.BLACK : Color.WHITE;
+                next = next.reserve(color, seatHash);
             } else {
                 if (command.type().equals("resume")) {
                     client.send(problem("INVALID_REJOIN", "This private rejoin link does not match a player seat."));
                 } else {
-                    client.send(problem("ROOM_FULL", "Both seats in this room are reserved. Ask for a new invite."));
+                    client.send(problem("ROOM_FULL", "Both seats are taken. Use your private rejoin link or ask for a new room."));
                 }
                 return;
             }
+            RoomClock clock = next.clock();
+            if (clock != null && clock.startedAt() == 0 && !room.game.isOver() && room.connected(color.opposite())) {
+                next = next.withClock(clock.start(System.currentTimeMillis()));
+            }
+            if (next != room.saved) {
+                try {
+                    store.save(room.id, next);
+                    room.saved = next;
+                } catch (IOException | JacksonException exception) {
+                    storageFailure(client, room.id, exception);
+                    return;
+                }
+            }
             client.membership = new Membership(room, color);
             if (client.session.isOpen()) room.connections.get(color).add(client);
-            broadcast(room);
+            if (!expireClock(room, System.currentTimeMillis())) broadcast(room);
         }
     }
 
-    private Room openRoom(UUID id, boolean create, String seatHash) throws IOException {
+    private Room openRoom(UUID id, boolean create, String seatHash, Preferences preferences) throws IOException {
         // Serialize lookup with eviction so a seat never joins a detached room.
         synchronized (rooms) {
             Room room = rooms.get(id);
@@ -152,7 +165,11 @@ public final class ChessRoomHandler extends TextWebSocketHandler {
             Snapshot snapshot = store.load(id);
             if (snapshot == null) {
                 if (!create) return null;
-                snapshot = new Snapshot(seatHash, null, List.of(), false, null, null, null);
+                Color side = preferences.hostColor();
+                String name = preferences.name() == null ? "" : preferences.name().strip();
+                snapshot = new Snapshot(side == Color.WHITE ? seatHash : null, side == Color.BLACK ? seatHash : null,
+                        List.of(), false, null, null, null, RoomClock.waiting(preferences.minutes()))
+                        .withName(side, name.isBlank() ? null : name);
                 store.save(id, snapshot);
             }
             room = new Room(id, snapshot);
@@ -181,6 +198,42 @@ public final class ChessRoomHandler extends TextWebSocketHandler {
         }
     }
 
+    @Scheduled(fixedDelay = 250)
+    void checkClocks() {
+        long now = System.currentTimeMillis();
+        for (Room room : rooms.values()) {
+            RoomClock clock = room.saved.clock();
+            if (clock == null || clock.startedAt() == 0) continue;
+            synchronized (room) {
+                if (rooms.get(room.id) == room) expireClock(room, now);
+            }
+        }
+    }
+
+    // Always check on receipt too, so a late move cannot beat the scheduler.
+    private boolean expireClock(Room room, long now) {
+        RoomClock clock = room.saved.clock();
+        if (clock == null || !clock.due(room.game.activeColor(), now)) return false;
+        if (now < room.retryAfter) return true;
+        Snapshot ended = room.saved.withClock(clock.settle(room.game.activeColor(), now, true));
+        try {
+            store.save(room.id, ended);
+        } catch (IOException | JacksonException ex) {
+            room.retryAfter = now + 5000;
+            LOG.error("Failed to persist timeout for {}", room.id, ex);
+            for (var clients : room.connections.values()) {
+                for (Client client : List.copyOf(clients)) {
+                    client.send(problem("ROOM_STORAGE", "Saving the clock result failed. Retrying…"));
+                }
+            }
+            return true;
+        }
+        room.saved = ended;
+        room.game.timeout();
+        broadcast(room);
+        return true;
+    }
+
     private void play(Client client, Command command) {
         Membership membership = client.membership;
         if (membership == null) {
@@ -191,16 +244,20 @@ public final class ChessRoomHandler extends TextWebSocketHandler {
         Color color = membership.color();
         synchronized (room) {
             if (!room.connections.get(color).contains(client) || !client.session.isOpen()) return;
+            long now = System.currentTimeMillis();
+            if (expireClock(room, now)) return;
+            Color active = room.game.activeColor();
+            RoomClock clock = room.saved.clock();
             if (command.revision() == null || command.revision() != room.saved.revision()) {
                 client.send(problem("STALE_POSITION", "The position changed. Try again from the updated board."));
                 return;
             }
             boolean resigning = command.type().equals("resign");
-            if (!room.saved.hasSeat(Color.BLACK)) {
+            if (!room.saved.hasSeat(color.opposite())) {
                 client.send(problem("WAITING_FOR_OPPONENT", "Wait for your opponent to join."));
                 return;
             }
-            if (!resigning && !room.connected(color.opposite())) {
+            if (!resigning && !room.connected(color.opposite()) && (clock == null || clock.startedAt() == 0)) {
                 client.send(problem("OPPONENT_OFFLINE", "Wait for your opponent to reconnect."));
                 return;
             }
@@ -220,7 +277,8 @@ public final class ChessRoomHandler extends TextWebSocketHandler {
                 return;
             }
             Snapshot updated = room.saved.updateGame(GameService.moveHistory(room.game),
-                    command.type().equals("draw"), resigning ? color : null);
+                    command.type().equals("draw"), resigning ? color : null,
+                    clock == null ? null : clock.settle(active, now, room.game.isOver()));
             try {
                 store.save(room.id, updated);
                 room.saved = updated;
@@ -289,7 +347,8 @@ public final class ChessRoomHandler extends TextWebSocketHandler {
         UUID white = UUID.randomUUID();
         UUID black = UUID.randomUUID();
         Snapshot next = new Snapshot(hashSeat(white), hashSeat(black), List.of(), false, null,
-                room.saved.blackName(), room.saved.whiteName());
+                room.saved.blackName(), room.saved.whiteName(),
+                room.saved.clock() == null ? null : RoomClock.waiting(room.saved.clock().minutes()));
         try {
             store.save(id, next);
         } catch (IOException | JacksonException exception) {
@@ -327,6 +386,8 @@ public final class ChessRoomHandler extends TextWebSocketHandler {
 
     private void broadcast(Room room) {
         GameDto game = GameService.toGameDto(room.id, room.game);
+        RoomClock clock = room.saved.clock();
+        if (clock != null) clock = clock.settle(room.game.activeColor(), System.currentTimeMillis(), room.game.isOver());
         List<MoveDto> legalMoves = GameService.legalMoves(room.game);
         for (var entry : room.connections.entrySet()) {
             if (entry.getValue().isEmpty()) continue;
@@ -334,7 +395,7 @@ public final class ChessRoomHandler extends TextWebSocketHandler {
             String message = json.writeValueAsString(new RoomState("state", color,
                     room.saved.hasSeat(color.opposite()), room.connected(color.opposite()),
                     room.saved.revision(), game, legalMoves, room.saved.history(), room.saved.resignedColor(),
-                    room.saved.whiteName(), room.saved.blackName(), room.offer));
+                    room.saved.whiteName(), room.saved.blackName(), room.offer, clock));
             for (Client client : List.copyOf(entry.getValue())) {
                 client.send(message);
             }
@@ -366,11 +427,25 @@ public final class ChessRoomHandler extends TextWebSocketHandler {
         }
         if (snapshot.drawClaimed()) GameService.claimDraw(game);
         if (snapshot.resignedColor() != null) GameService.resign(game);
+        if (snapshot.clock() != null && snapshot.clock().expired()) game.timeout();
         return game;
     }
 
+    private record Preferences(String side, int minutes, String name) {
+        boolean valid() {
+            return side != null && Set.of("WHITE", "BLACK", "RANDOM").contains(side)
+                    && Set.of(0, 3, 5, 10, 15).contains(minutes)
+                    && (name == null || name.length() <= 24 && name.chars().noneMatch(Character::isISOControl));
+        }
+
+        Color hostColor() {
+            if (side.equals("RANDOM")) return ThreadLocalRandom.current().nextBoolean() ? Color.WHITE : Color.BLACK;
+            return Color.valueOf(side);
+        }
+    }
+
     private record Command(String type, UUID roomId, UUID token, Long revision,
-                           String from, String to, String promotion, Integer ply, String name) {}
+                           String from, String to, String promotion, Integer ply, String name, Preferences preferences) {}
 
     private record Review(String type, PositionDto position) {}
 
@@ -378,7 +453,7 @@ public final class ChessRoomHandler extends TextWebSocketHandler {
 
     private record RoomState(String type, Color color, boolean opponentJoined, boolean opponentConnected,
                              long revision, GameDto game, List<MoveDto> legalMoves, List<MoveDto> history,
-                             Color resignedColor, String whiteName, String blackName, Color offer) {}
+                             Color resignedColor, String whiteName, String blackName, Color offer, RoomClock clock) {}
 
     private record Membership(Room room, Color color) {}
 
@@ -388,7 +463,8 @@ public final class ChessRoomHandler extends TextWebSocketHandler {
         private volatile Instant lastUse = Instant.now();
         private Color offer;
         private Game game;
-        private Snapshot saved;
+        private volatile Snapshot saved;
+        private long retryAfter;
 
         private Room(UUID id, Snapshot saved) {
             this.id = id;

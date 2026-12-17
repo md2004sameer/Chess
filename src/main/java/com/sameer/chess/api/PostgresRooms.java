@@ -54,7 +54,10 @@ final class PostgresRooms implements AutoCloseable {
         try (var connection = pool.getConnection(); var statement = connection.prepareStatement("""
                 INSERT INTO chess_rooms (id, snapshot) VALUES (?, ?::jsonb)
                 ON CONFLICT (id) DO UPDATE SET snapshot = EXCLUDED.snapshot, updated_at = now()
-                WHERE chess_rooms.snapshot->>'whiteSeatHash' = EXCLUDED.snapshot->>'whiteSeatHash'
+                WHERE (chess_rooms.snapshot->>'whiteSeatHash' IS NULL
+                       OR chess_rooms.snapshot->>'whiteSeatHash' = EXCLUDED.snapshot->>'whiteSeatHash')
+                  AND (chess_rooms.snapshot->>'blackSeatHash' IS NULL
+                       OR chess_rooms.snapshot->>'blackSeatHash' = EXCLUDED.snapshot->>'blackSeatHash')
                 """)) {
             statement.setObject(1, id);
             statement.setString(2, payload);

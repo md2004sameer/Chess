@@ -1,6 +1,6 @@
 # Chess Engine
 
-A Java 21 chess rules engine with a Spring Boot REST API and a browser-based, two-player chess interface. The browser handles presentation; the engine generates legal moves, applies accepted moves, tracks game history, and evaluates the position after each move.
+A Java 21 chess rules engine with a Spring Boot REST API and a browser interface for playing Stockfish, sharing one device or joining a private room. Java generates legal moves, applies accepted moves, tracks history and evaluates each position.
 
 Repository: https://github.com/md2004sameer/Chess
 
@@ -12,12 +12,12 @@ Repository: https://github.com/md2004sameer/Chess
 - Insufficient-material detection for a defined subset of positions.
 - Move history in coordinate form and generated Standard Algebraic Notation (SAN).
 - A REST API for independent games, legal moves, draw claims, resignation, and move history.
-- Private online rooms with WebSocket updates, invite links, and persistent rejoin links.
+- Private online rooms with WebSocket updates, optional clocks, seat selection, QR invitations and private rejoin links.
 - A static browser UI with legal-destination hints, promotion choices, board flipping, game status, and move history.
 - Unit and API tests, including perft counts for established reference positions.
 - Dockerfile and Docker Compose configuration.
 
-The engine is not a chess-playing AI. It does not evaluate moves strategically or choose moves for a player.
+Stockfish 19 Lite runs in a browser worker only during computer play. It chooses moves and suggests hints. The Java engine validates the moves for both colors.
 
 ## Technology stack
 
@@ -61,7 +61,9 @@ The board is stored as an 8x8 array. Row 0 represents rank 8, row 7 represents r
 | Insufficient material | Partially covered by a conservative detector: bare kings, one minor piece, and bishop-only positions where all bishops are on the same square color. Other material combinations are not fully adjudicated. |
 | SAN move history | Implemented for ordinary moves, captures, disambiguation, castling, promotion, check, and checkmate. |
 | Tournament certification or complete FIDE-rule verification | Not established by this repository. Passing tests is evidence for the tested positions, not a certification of complete rule compliance. |
-| Chess AI, clocks, undo, FEN/PGN import or export | Not implemented. |
+| Clocks and PGN export | Server-managed clocks in private rooms and computer games. All modes support PGN export. |
+| Computer play | Five strength settings. Hints and takebacks in untimed games. |
+| FEN import or export, PGN import | Not implemented. |
 
 Each `Game` owns its state and history. Its constructor copies the supplied state; `getState()` and `board()` return copies for inspection. Callers should submit moves through `Game.playMove()` rather than changing a returned snapshot.
 
@@ -236,19 +238,45 @@ For example, to allow a frontend served from port 3000:
 CHESS_CORS_ALLOWED_ORIGINS=http://localhost:3000 ./gradlew bootRun
 ```
 
-The included frontend uses the relative API path `api/games` and is served by the same application, so it does not need a separate backend URL or CORS configuration.
+The included frontend uses the relative API paths `api/games` and `api/computer` and is served by the same application, so it does not need a separate backend URL or CORS configuration.
 
 ## Browser frontend
 
 Open `http://localhost:8080/` after starting the Spring Boot application.
 
-- **Create a room** to play online as White. Copy the invite and send it to a friend, who joins as Black. Use separate tabs to try it on one machine. On separate devices, use the same server address that both players can reach when creating and opening the invite.
-- **Join a room** by opening the invite or pasting its link, short code or ID on the landing page. Each player can use **Private rejoin link** in the game panel to recover their own seat later, even in a new browser.
-- **Play locally** to share a board on one device. A tab resumes its current local game on reload whenever the server still has it.
+- **Play vs computer** lets you choose a difficulty, play White, Black or Random and set a time limit. Stockfish opens when you play Black.
+- **Play a friend** lets you pick White (default), Black or Random, enter an optional name and choose a time limit. Send a public invite link or room code, show the QR code, or use the device share sheet where available. Both players need to be able to reach the same server address.
+- **Join a game** opens the invite dialog. Enter a short code, room ID or link. The Paste button uses the browser's clipboard permission.
+- **Share one device** opens a local board for two players. The landing page offers to resume unfinished local, computer and online games in the same tab while the server still has them. Save your own **Private rejoin link** to recover an online seat in another tab or browser. Share only the public invite with your opponent.
 
-The board includes legal destinations, captured pieces, an active-player indicator, check highlights, promotion choices, board flipping, draw claims, resignation, and SAN move history in both modes. Online play waits for both players and pauses moves when one disconnects. Each private rejoin link grants access to one seat. Save your own link and share the separate invite link with your opponent.
+Online games are untimed by default and pause moves when a player disconnects. For a timed room, choose 3, 5, 10 or 15 minutes per player with no increment. The server starts White's clock when both players connect. Time continues during disconnections and reloads. The first player to run out of time loses. A rematch resets both clocks to the original limit.
 
-Online rooms use `/ws/chess` on the same host as the page. The server validates the seat, turn, and position before applying a move, saves the result to PostgreSQL or the configured directory, then sends the updated board, legal moves, and history to both players. Use the arrow keys and Enter to play. Escape cancels a selection or premove. Choose a move in history to replay the game. The match panel includes names, sound and PGN export. Both players must agree to an online rematch. It swaps colors and creates new private seat links.
+QR codes are generated in the browser using the bundled [uqr](src/main/resources/static/vendor/uqr-LICENSE.txt) library. Only the public invitation URL goes into the code.
+
+The board includes legal destinations, captured pieces, an active-player indicator, check highlights, promotion choices, board flipping, draw claims, resignation, and SAN move history in all modes.
+
+Online rooms use `/ws/chess` on the same host as the page. The server validates the seat, turn, and position before applying a move, saves the result to PostgreSQL or the configured directory, then sends the updated board, legal moves, and history to both players. Use the arrow keys and Enter to play. Escape cancels a selection or premove. Open **Moves** and select a move to review the game. Open **More** for names, sound and PGN export. Both players must agree to an online rematch. It swaps colors and creates new private seat links.
+
+### Playing Stockfish
+
+Untimed games include **Hint** to highlight a suggested move and **Take back** to return to your previous turn, including while the engine is thinking. Timed games allow 3, 5, 10 or 15 minutes per player without increment. The clock starts after White moves and runs even if you leave. The engine can only think while the board is open. A rematch swaps colors and keeps your settings. Use **More → New game & difficulty** to change them.
+
+| Difficulty | Stockfish skill | Maximum depth | Search time target |
+|---|---:|---:|---:|
+| Beginner | 0 | 1 | 100 ms |
+| Easy | 3 | 4 | 200 ms |
+| Intermediate | 8 | 8 | 450 ms |
+| Advanced | 15 | 15 | 900 ms |
+| Expert | 20 | 22 | 1800 ms |
+
+The worker receives the full move history in UCI notation. Hints use Expert settings. Strength varies with device speed. The engine files are served from [vendor/stockfish](src/main/resources/static/vendor/stockfish) and need no external service or native installation. The unmodified single-threaded Lite JavaScript and WebAssembly files come from [stockfish@19.0.2](https://www.npmjs.com/package/stockfish/v/19.0.2). See the [GPLv3 license](src/main/resources/static/vendor/stockfish/Copying.txt) and [corresponding source and build instructions](https://github.com/nmrugg/stockfish.js/tree/v19.0.2).
+
+Computer games require a server connection. The tab stores a separate game ID for resuming. Server restarts or 24 hours of inactivity clear these games. The server checks move legality, clocks and game revisions. This is single-player practice, so both sides submit moves from the same browser.
+
+- `POST /api/computer` creates a game with settings such as `{"color":"WHITE","level":2,"minutes":0}`.
+- `GET /api/computer/{id}` returns the board, legal moves, history, settings, clock and revision.
+- `POST /api/computer/{id}` accepts `{"type":"move","revision":0,"move":{"from":"e2","to":"e4"}}` or a revision with `draw`, `resign` or `undo`. A stale revision returns the latest snapshot without applying the action.
+- `GET /api/computer/{id}/positions/{ply}` returns a review position.
 
 ## Run locally
 
@@ -395,8 +423,8 @@ The perft tests compare generated legal-move-tree counts with reference values. 
 
 ## Limitations and possible next steps
 
-- Local REST games are stored in memory. Online rooms use PostgreSQL or a directory and are designed for a single application instance.
+- Local and computer games are stored in memory. Online rooms use PostgreSQL or a directory and are designed for a single application instance.
 - Online play uses private, two-seat invite rooms with no accounts or public matchmaking.
 - Insufficient-material detection does not cover every theoretical dead position.
-- Chess clocks, undo, FEN support, PGN import, and a computer opponent are possible future additions, not current features.
-- No `LICENSE` file is present in the inspected repository tree. Check licensing before redistributing or reusing the code.
+- Possible future additions include FEN support and PGN import.
+- There is no top-level project license. The bundled libraries have their own licenses. Check licensing before redistributing or reusing the code.

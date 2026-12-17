@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#24221f">
-  <meta name="description" content="Play a local game or join a private online chess room on Square One.">
+  <meta name="theme-color" content="#202321">
+  <meta name="description" content="Play Stockfish, share a board or join a private online chess room on Square One.">
   <link rel="icon" href="knight.svg" type="image/svg+xml">
   <meta name="robots" content="noindex">
   <meta name="referrer" content="same-origin">
@@ -12,171 +12,198 @@
   <meta property="og:description" content="Open the board to play chess with a friend.">
   <meta property="og:image" content="https://chess.orbitbot.in/chess-hero.webp">
   <title>Play Chess | Square One</title>
+  <script>
+    try {
+      if (localStorage.getItem("square-one.theme") === "light") document.documentElement.dataset.theme = "light";
+    } catch {}
+  </script>
   <link rel="stylesheet" href="styles.css">
   <script type="module" src="app.js"></script>
 </head>
 <body class="play-page">
-  <div class="app-layout">
-    <header class="game-header">
-      <a id="home-link" class="brand" href="./" aria-label="Square One home">
-        <span class="brand-mark" aria-hidden="true">♞</span>
-        <span>square<span class="brand-accent">one</span></span>
-      </a>
-      <div class="header-game-mode">
-        <h1 id="game-mode">Local chess</h1>
-        <span id="seat-mode" hidden></span>
-      </div>
-      <a id="leave-room" class="header-action" href="./" hidden>Leave room</a>
-    </header>
 
-    <main class="page-shell">
-      <section class="game-layout" aria-label="Chess game">
-        <div class="board-column">
-          <div class="board-heading">
-            <span id="turn-pill" class="turn-pill" role="status">Loading game…</span>
-            <button id="copy-invite" class="button button-primary" type="button" hidden>Copy invite</button>
-          </div>
-          <section id="room-info" class="room-info" aria-label="Online room" hidden>
-            <div class="room-states">
-              <span id="connection-state" role="status"></span>
-              <span id="opponent-state" role="status"></span>
-              <span id="saved-seat" hidden>This tab can reconnect</span>
-            </div>
-            <div id="room-invite" class="room-invite" hidden>
-              <label>Room code <code id="room-code"></code></label>
-              <button id="copy-room-code" class="text-button" type="button">Copy code</button>
-              <input id="invite-link" class="room-link" type="url" aria-label="Invite link" readonly hidden>
-            </div>
-            <div id="rejoin-prompt" class="rejoin-prompt" hidden>
-              <span>Save your seat for later.</span>
-              <button id="copy-rejoin-once" class="text-button" type="button">Copy rejoin link</button>
-              <button id="dismiss-rejoin" class="icon-button" type="button" aria-label="Dismiss rejoin reminder">×</button>
-            </div>
-            <p id="invite-feedback" class="invite-feedback" role="status"></p>
-          </section>
+  <header class="site-header">
+    <a id="home-link" class="brand" href="./" aria-label="Square One home">
+      <img src="knight.svg" alt="" width="32" height="32">
+      <span>square<span class="brand-accent">one</span></span>
+    </a>
+    <h1 id="game-mode" class="sr-only">Local chess</h1>
+    <span id="seat-mode" class="sr-only" hidden></span>
+    <a id="leave-room" class="header-action" href="./" hidden>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 4H4v16h6M9 12h12m-5-5 5 5-5 5"/></svg>
+      Leave room
+    </a>
+    <button id="theme" type="button" aria-label="Dark mode" aria-pressed="false">
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <path class="moon" d="M21 13A9 9 0 0 1 11 3a9 9 0 1 0 10 10Z"/>
+        <g class="sun"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></g>
+      </svg>
+    </button>
+  </header>
 
-          <div id="review-controls" class="review-controls" aria-label="Review position" hidden>
-            <button id="review-prev" class="icon-button" type="button" aria-label="Previous position">←</button>
-            <span id="review-position" role="status"></span>
-            <button id="review-next" class="icon-button" type="button" aria-label="Next position">→</button>
-            <button id="review-exit" class="text-button" type="button">Exit review</button>
-          </div>
+  <main class="page-shell">
+    <section id="room-error" role="alert" hidden>
+      <h2 id="room-error-title"></h2>
+      <p id="room-error-detail"></p>
+      <a href="./#room-input" class="button button-primary">Try another invite</a>
+      <a href="./#create" class="button button-secondary">Create private room</a>
+    </section>
 
-          <div id="black-strip" class="player-strip">
-            <span class="player-avatar black-token" aria-hidden="true">♚</span>
+    <section class="game-layout" aria-label="Chess game">
+      <div class="board-column">
+        <div id="black-strip" class="player-strip">
+          <span class="player-avatar black-token" aria-hidden="true"></span>
+          <div class="identity">
             <span class="player-name">Black</span>
             <span class="player-role" hidden></span>
             <span class="captured-pieces" role="group" hidden></span>
-            <span id="black-state" class="player-state"></span>
           </div>
+          <span id="black-state" class="player-state"></span>
+          <span id="black-clock" class="clock" role="timer" aria-label="Black time left" hidden></span>
+        </div>
 
-          <div id="board" class="board" role="group" aria-label="Chess board" aria-describedby="board-help turn-pill" aria-busy="true"></div>
-          <p id="board-help" class="sr-only">Use the arrow keys to move between squares, and Enter to select a square. Press Escape to clear a selection or premove.</p>
+        <div id="board" class="board" role="group" aria-label="Chess board" aria-describedby="board-help turn-pill" aria-busy="true"></div>
+        <p id="board-help" class="sr-only">Use the arrow keys to move between squares, and Enter to select a square. Press Escape to clear a selection or premove.</p>
 
-          <div id="white-strip" class="player-strip player-bottom">
-            <span class="player-avatar white-token" aria-hidden="true">♔</span>
+        <div id="white-strip" class="player-strip player-bottom">
+          <span class="player-avatar white-token" aria-hidden="true"></span>
+          <div class="identity">
             <span class="player-name">White</span>
             <span class="player-role" hidden></span>
             <span class="captured-pieces" role="group" hidden></span>
-            <span id="white-state" class="player-state"></span>
           </div>
-
-          <div class="board-feedback">
-            <div id="feedback" class="feedback" role="status" aria-atomic="true"></div>
-            <div class="move-preview">
-              <span id="move-preview"></span>
-              <button id="cancel-premove" class="text-button" type="button" hidden>Cancel premove</button>
-            </div>
-          </div>
+          <span id="white-state" class="player-state"></span>
+          <span id="white-clock" class="clock" role="timer" aria-label="White time left" hidden></span>
         </div>
+      </div>
 
-        <aside class="game-panel" aria-label="Game information">
-          <div id="panel-status" class="panel-title-row">
-            <h2>Match</h2>
-            <span id="game-status" class="status-badge">Connecting</span>
+      <aside class="game-panel" aria-label="Game controls">
+        <div class="status-row">
+          <div>
+            <p id="turn-pill" role="status">Loading game…</p>
           </div>
-
-          <div id="black-card" class="player-card">
-            <span class="player-avatar black-token" aria-hidden="true">♚</span>
-            <span class="card-player-name">Black</span><span class="card-player-sub"></span>
-            <span id="black-turn" class="turn-marker" aria-hidden="true"></span>
-          </div>
-          <div id="white-card" class="player-card">
-            <span class="player-avatar white-token" aria-hidden="true">♔</span>
-            <span class="card-player-name">White</span><span class="card-player-sub"></span>
-            <span id="white-turn" class="turn-marker" aria-hidden="true"></span>
-          </div>
-
-          <div class="game-actions" aria-label="Game actions">
-            <button id="flip-board" class="button button-secondary" type="button" aria-pressed="false">
-              <span aria-hidden="true">⇅</span> <span>Flip<span class="wide-label"> board</span></span>
+          <button id="invite-friend" class="button button-primary" type="button" aria-haspopup="dialog" hidden>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 8 21 3l-5 17-5-7-8-3 6-2zm2 5L21 3"/></svg>
+            Invite friend
+          </button>
+          <button id="show-result" class="button button-primary" type="button" aria-haspopup="dialog" hidden>Game result</button>
+        </div>
+        <div id="computer-tools" hidden>
+          <p id="computer-message" role="status"></p>
+          <button id="retry-computer" type="button" class="text-button" hidden>Retry</button>
+        </div>
+        <div id="feedback" class="feedback" role="status" aria-atomic="true"></div>
+        <div class="move-preview">
+          <span id="move-preview"></span>
+          <button id="cancel-premove" class="text-button" type="button" hidden>Cancel premove</button>
+        </div>
+        <div id="review-controls" class="review-controls" aria-label="Review position" hidden>
+          <button id="review-prev" class="icon-button" type="button" aria-label="Previous position">←</button>
+          <span id="review-position" role="status"></span>
+          <button id="review-next" class="icon-button" type="button" aria-label="Next position">→</button>
+          <button id="review-exit" class="text-button" type="button">Exit review</button>
+        </div>
+        <div class="game-actions" role="group" aria-label="Game actions">
+          <div class="practice-actions" hidden>
+            <button id="hint" type="button">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 17c0-4-4-4-4-9a7 7 0 0 1 14 0c0 5-4 5-4 9zm1 4h4"/></svg>
+              Hint
             </button>
-            <button id="new-game" class="button button-secondary" type="button">
-              <span aria-hidden="true">＋</span> <span id="new-game-label">New game</span>
-            </button>
-            <button id="claim-draw" class="button button-action" type="button" disabled>
-              <span aria-hidden="true">½</span> <span>Claim draw</span>
-            </button>
-            <button id="resign" class="button button-resign" type="button" disabled>
-              <span aria-hidden="true">⚑</span> <span>Resign</span>
+            <button id="undo" type="button">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9h10a6 6 0 1 1 0 12h-3M9 4 4 9l5 5"/></svg>
+              Take back
             </button>
           </div>
+          <button id="open-moves" type="button" aria-haspopup="dialog">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5h13M8 12h13M8 19h13M3 5h.1M3 12h.1M3 19h.1"/></svg>
+            Moves
+          </button>
+          <button id="flip-board" type="button" aria-label="Flip board" aria-pressed="false">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 20V4m-5 5 5-5 5 5M16 4v16m-5-5 5 5-5 5"/></svg>
+            Flip
+          </button>
+          <button id="open-more" type="button" aria-haspopup="dialog">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path stroke-width="4" d="M4 12h.01M12 12h.01M20 12h.01"/></svg>
+            More
+          </button>
+        </div>
+      </aside>
+    </section>
+  </main>
 
-          <div class="match-tools">
-            <button id="sound" class="text-button" type="button" aria-pressed="true">Sound on</button>
-            <button id="export" class="text-button" type="button" disabled>Export PGN</button>
-            <button id="show-result" class="text-button" type="button" hidden>Game result</button>
-          </div>
-          <details class="panel-details draw-help">
-            <summary>When can I claim a draw?</summary>
-            <p>On your turn, claim a draw if the same position has occurred three times or both players have made 50 moves each without a capture or pawn move.</p>
-          </details>
+  <dialog id="moves-dialog" class="game-dialog" aria-label="Moves">
+    <form method="dialog">
+      <button class="icon-button result-dismiss" aria-label="Close moves" autofocus>×</button>
+    </form>
+    <section id="history-panel" aria-labelledby="history-title">
+      <h2 id="history-title">Moves <span id="move-count" class="move-count">0</span></h2>
+      <div id="move-history" class="move-history"></div>
+    </section>
+  </dialog>
 
-          <dialog id="game-result" class="game-dialog result-dialog" aria-labelledby="result-title" aria-describedby="result-reason">
-            <form method="dialog">
-              <button class="result-dismiss icon-button" value="close" aria-label="Close game result" autofocus>×</button>
-            </form>
-            <p class="eyebrow">Game over</p>
-            <h2 id="result-title"></h2>
-            <p id="result-reason"></p>
-            <p id="rematch-status" role="status"></p>
-            <div class="result-actions">
-              <button id="play-again" class="button button-primary" type="button">Rematch</button>
-              <button id="review-result" class="button button-secondary" type="button">Review game</button>
-              <a id="result-home" class="text-button" href="./">Return home</a>
-            </div>
-          </dialog>
+  <dialog id="more-dialog" class="game-dialog" aria-labelledby="more-title">
+    <form method="dialog">
+      <button class="icon-button result-dismiss" aria-label="Close options" autofocus>×</button>
+    </form>
+    <h2 id="more-title">Game options</h2>
+    <div class="options">
+      <button id="sound" type="button" aria-pressed="true">Sound on</button>
+      <details id="name-panel" class="panel-details">
+        <summary id="name-title">Player names</summary>
+        <form id="name-form" class="name-form">
+          <label id="white-name-label">White <input id="white-name" maxlength="24" autocomplete="off" placeholder="White"></label>
+          <label id="black-name-label">Black <input id="black-name" maxlength="24" autocomplete="off" placeholder="Black"></label>
+          <button type="submit" class="button button-secondary">Save</button>
+          <p id="name-feedback" class="invite-feedback" role="status"></p>
+        </form>
+      </details>
+      <div id="room-rejoin" hidden>
+        <button id="copy-rejoin" type="button">Copy private rejoin link</button>
+        <input id="rejoin-link" class="room-link" type="url" aria-label="Private rejoin link" readonly hidden>
+        <p id="rejoin-feedback" role="status"></p>
+      </div>
+      <button id="export" type="button" disabled>Export PGN</button>
+      <button id="new-game" type="button">New game</button>
+      <button id="claim-draw" type="button" hidden>Claim draw</button>
+      <button id="resign" type="button" hidden>Resign</button>
+      <p id="engine-info" hidden>Stockfish 19 Lite · <a href="vendor/stockfish/Copying.txt" target="_blank" rel="noopener">GPLv3</a> · <a href="https://github.com/nmrugg/stockfish.js/tree/v19.0.2" target="_blank" rel="noopener">Source code</a></p>
+    </div>
+  </dialog>
 
-          <details id="history-panel" class="panel-details" open>
-            <summary id="history-title">Move history <span id="move-count" class="move-count">0 moves</span></summary>
-            <div id="move-history" class="move-history">
-              <p class="history-empty">Moves will appear here.</p>
-            </div>
-          </details>
+  <dialog id="invite-dialog" class="game-dialog" aria-labelledby="invite-title">
+    <form method="dialog">
+      <button class="icon-button result-dismiss" aria-label="Close invitation" autofocus>×</button>
+    </form>
+    <h2 id="invite-title">Invite a friend</h2>
+    <p>Scan to join or share the room code.</p>
+    <img id="invite-qr" alt="QR code for the room invite" width="220" height="220" hidden>
+    <div class="code-row">
+      <code id="room-code"></code>
+      <button id="copy-room-code" class="text-button" type="button">Copy code</button>
+    </div>
+    <div class="invite-actions">
+      <button id="copy-invite" class="button button-primary" type="button">Copy invite link</button>
+      <button id="share-invite" class="button button-secondary" type="button" hidden>Share</button>
+    </div>
+    <input id="invite-link" class="room-link" type="url" aria-label="Invite link" readonly hidden>
+    <p id="invite-feedback" role="status"></p>
+  </dialog>
 
-          <details id="name-panel" class="panel-details">
-            <summary id="name-title">Player names</summary>
-            <form id="name-form" class="name-form">
-              <label id="white-name-label">White <input id="white-name" maxlength="24" autocomplete="off" placeholder="White"></label>
-              <label id="black-name-label">Black <input id="black-name" maxlength="24" autocomplete="off" placeholder="Black"></label>
-              <button type="submit" class="button button-secondary">Save</button>
-              <p id="name-feedback" class="invite-feedback" role="status"></p>
-            </form>
-          </details>
-
-          <details id="room-rejoin" class="panel-details" hidden>
-            <summary>Private rejoin link</summary>
-            <p>Keep this link private. It reopens your seat in another browser. Rooms expire after 30 days without updates.</p>
-            <div class="invite-actions">
-              <input id="rejoin-link" class="room-link" type="url" aria-label="Private rejoin link" readonly>
-              <button id="copy-rejoin" class="button button-secondary" type="button">Copy rejoin link</button>
-            </div>
-            <p id="rejoin-feedback" class="invite-feedback" role="status"></p>
-          </details>
-        </aside>
-      </section>
-    </main>
-  </div>
+  <dialog id="game-result" class="game-dialog result-dialog" aria-labelledby="result-title" aria-describedby="result-reason">
+    <form method="dialog">
+      <button class="result-dismiss icon-button" value="close" aria-label="Close game result" autofocus>×</button>
+    </form>
+    <p class="eyebrow">Game over</p>
+    <h2 id="result-title"></h2>
+    <p id="result-reason"></p>
+    <p id="rematch-status" role="status"></p>
+    <div class="result-actions">
+      <button id="play-again" class="button button-primary" type="button">Rematch</button>
+      <a id="change-settings" class="button button-secondary" href="./#computer" hidden>Change settings</a>
+      <button id="review-result" class="button button-secondary" type="button">Review game</button>
+      <a id="result-home" class="text-button" href="./">Return home</a>
+    </div>
+  </dialog>
 
   <dialog id="confirm-dialog" class="game-dialog" aria-labelledby="confirm-title" aria-describedby="confirm-description">
     <form method="dialog">
@@ -196,9 +223,5 @@
       <button class="button button-secondary" value="cancel">Cancel</button>
     </form>
   </dialog>
-
-  <footer class="page-footer">
-    <p>Built with ❤️ by <a href="https://www.linkedin.com/in/sameerog/" target="_blank" rel="noopener noreferrer">Sameer</a></p>
-  </footer>
 </body>
 </html>

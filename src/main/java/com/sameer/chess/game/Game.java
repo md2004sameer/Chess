@@ -207,6 +207,11 @@ public final class Game {
         return claimThreefoldRepetitionDraw();
     }
 
+    /** The room clock expired for the side to move. */
+    public void timeout() {
+        if (!isOver()) state.setStatus(GameStatus.TIMEOUT);
+    }
+
     /** Ends an active game by resignation; the active side is the resigning player. */
     public boolean resign() {
         if (isOver()) return false;

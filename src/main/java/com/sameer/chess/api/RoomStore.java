@@ -95,31 +95,39 @@ final class RoomStore {
     }
 
     record Snapshot(String whiteSeatHash, String blackSeatHash, List<MoveDto> history,
-                    boolean drawClaimed, Color resignedColor, String whiteName, String blackName) {
+                    boolean drawClaimed, Color resignedColor, String whiteName, String blackName, RoomClock clock) {
         Snapshot {
-            Objects.requireNonNull(whiteSeatHash);
+            if (whiteSeatHash == null && blackSeatHash == null) throw new IllegalArgumentException("Missing host");
             history = List.copyOf(history);
         }
 
         long revision() {
-            return history.size() + (drawClaimed || resignedColor != null ? 1L : 0L);
+            return history.size() + (drawClaimed || resignedColor != null || clock != null && clock.expired() ? 1L : 0L);
         }
 
         boolean hasSeat(Color color) {
-            return color == Color.WHITE || blackSeatHash != null;
+            return (color == Color.WHITE ? whiteSeatHash : blackSeatHash) != null;
         }
 
-        Snapshot reserveBlack(String seatHash) {
-            return new Snapshot(whiteSeatHash, seatHash, history, drawClaimed, resignedColor, whiteName, blackName);
+        Snapshot reserve(Color color, String seatHash) {
+            if (hasSeat(color)) throw new IllegalStateException("Seat already reserved");
+            return new Snapshot(color == Color.WHITE ? seatHash : whiteSeatHash,
+                    color == Color.BLACK ? seatHash : blackSeatHash, history, drawClaimed, resignedColor,
+                    whiteName, blackName, clock);
         }
 
-        Snapshot updateGame(List<MoveDto> moves, boolean claimed, Color resigned) {
-            return new Snapshot(whiteSeatHash, blackSeatHash, moves, claimed, resigned, whiteName, blackName);
+        Snapshot withClock(RoomClock next) {
+            return new Snapshot(whiteSeatHash, blackSeatHash, history, drawClaimed, resignedColor,
+                    whiteName, blackName, next);
+        }
+
+        Snapshot updateGame(List<MoveDto> moves, boolean claimed, Color resigned, RoomClock next) {
+            return new Snapshot(whiteSeatHash, blackSeatHash, moves, claimed, resigned, whiteName, blackName, next);
         }
 
         Snapshot withName(Color color, String name) {
             return new Snapshot(whiteSeatHash, blackSeatHash, history, drawClaimed, resignedColor,
-                    color == Color.WHITE ? name : whiteName, color == Color.BLACK ? name : blackName);
+                    color == Color.WHITE ? name : whiteName, color == Color.BLACK ? name : blackName, clock);
         }
     }
 }

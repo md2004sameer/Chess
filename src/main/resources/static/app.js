@@ -1,18 +1,15 @@
+import { pieceIcon } from "./board-ui.js";
 import { exportGame, setupSound } from "./game-tools.js";
-import { connectRoom, LAST_ROOM_KEY, normalizeRoomId, randomRoomId, newInviteId, roomCode, roomUrl } from "./room.js";
+import { Stockfish, levels } from "./stockfish.js";
+import { COMPUTER_GAME_KEY, connectRoom, LAST_ROOM_KEY, LOCAL_GAME_KEY, rememberGame, normalizeRoomId, randomRoomId, newInviteId, roomCode, roomUrl } from "./room.js";
 
-const API = "api/games";
-const LOCAL_GAME_KEY = "square-one.game-id";
 const LOCAL_NAMES_KEY = "square-one.local-names";
-const PIECES = {
-  WHITE: { KING: "♔", QUEEN: "♕", ROOK: "♖", BISHOP: "♗", KNIGHT: "♘", PAWN: "♙" },
-  BLACK: { KING: "♚", QUEEN: "♛", ROOK: "♜", BISHOP: "♝", KNIGHT: "♞", PAWN: "♟" }
-};
 const PROMOTIONS = { q: "QUEEN", r: "ROOK", b: "BISHOP", n: "KNIGHT" };
 const CAPTURE_ORDER = ["QUEEN", "ROOK", "BISHOP", "KNIGHT", "PAWN"];
 const END_REASONS = {
   CHECKMATE: "Checkmate",
   RESIGNED: "Resignation",
+  TIMEOUT: "Time expired",
   STALEMATE: "Stalemate",
   DRAW_FIFTY_MOVE: "Fifty-move rule",
   DRAW_THREEFOLD_REPETITION: "Threefold repetition",
@@ -26,7 +23,9 @@ const elements = {
   board: $("#board"),
   feedback: $("#feedback"),
   turn: $("#turn-pill"),
-  status: $("#game-status"),
+  more: $("#more-dialog"),
+  invite: $("#invite-dialog"),
+  moves: $("#moves-dialog"),
   history: $("#move-history"),
   count: $("#move-count"),
   draw: $("#claim-draw"),
@@ -38,8 +37,8 @@ const elements = {
 };
 const playSound = setupSound($("#sound"));
 const players = [
-  { color: "WHITE", strip: $("#white-strip"), card: $("#white-card"), indicator: $("#white-state"), name: $("#white-name") },
-  { color: "BLACK", strip: $("#black-strip"), card: $("#black-card"), indicator: $("#black-state"), name: $("#black-name") }
+  { color: "WHITE", strip: $("#white-strip"), indicator: $("#white-state"), name: $("#white-name") },
+  { color: "BLACK", strip: $("#black-strip"), indicator: $("#black-state"), name: $("#black-name") }
 ];
 
 const state = {
@@ -61,9 +60,11 @@ const room = creating || rejoining || query.has("room") ? {
   connection: "connecting", color: null,
   opponentJoined: false, opponentConnected: false, resignedColor: null,
   transport: null, revision: null, pending: null, epoch: 0,
-  rejoinPrompt: false, messages: Promise.resolve()
+  messages: Promise.resolve()
 } : null;
-const compact = window.matchMedia("(max-width: 760px)");
+const computer = !room && query.has("computer") ? { engine: new Stockfish() } : null;
+const API = computer ? "api/computer" : "api/games";
+
 
 class ApiError extends Error {
   constructor(status, message) {
@@ -107,8 +108,9 @@ function turnAvailable() {
 }
 
 function canMove() {
+  if (computer) return turnAvailable() && !state.error && computer.color === state.game.activeColor;
   return turnAvailable() && (!room || (
-    room.connection === "connected" && room.opponentConnected && room.color === state.game.activeColor
+    room.connection === "connected" && (room.opponentConnected || room.clock?.startedAt) && room.color === state.game.activeColor
   ));
 }
 
@@ -153,8 +155,11 @@ function pickedColor() {
 function resultDetails() {
   const { status, activeColor } = state.game;
   const reason = END_REASONS[status];
+  if (status === "TIMEOUT") {
+    return { title: colorName(otherColor(activeColor)) + " wins", reason: colorName(activeColor) + " ran out of time." };
+  }
   if (status === "CHECKMATE" || status === "RESIGNED") {
-    const losing = status === "RESIGNED" ? room?.resignedColor || activeColor : activeColor;
+    const losing = status === "RESIGNED" ? room?.resignedColor || computer?.color || activeColor : activeColor;
     const title = colorName(otherColor(losing)) + " wins";
     return { title, reason: status === "RESIGNED" ? colorName(losing) + " resigned." : reason + "." };
   }
@@ -167,10 +172,10 @@ function roomNotice() {
   if (room.connection === "reconnecting") return "Reconnecting…";
   if (room.connection === "connecting") {
     if (room.creating) return "Creating room…";
-    return room.rejoining ? "Rejoining room…" : "Joining room…";
+    return room.rejoining ? "Rejoining game…" : "Joining game…";
   }
   if (!room.opponentJoined) return "Waiting for a friend";
-  if (!room.opponentConnected) return "Opponent disconnected";
+  if (!room.opponentConnected && !room.clock?.startedAt) return "Opponent disconnected";
   return null;
 }
 
@@ -178,32 +183,30 @@ function renderStatus() {
   const game = state.game;
   const notice = roomNotice();
   let label = notice || (state.error ? "Game unavailable" : "Loading game…");
-  let status = notice || (state.error ? "Unavailable" : "Connecting");
-  let tone = room?.connection === "unavailable" || state.error ? "unavailable" : "muted";
+  const reviewing = state.reviewPly !== null;
+  const timedDisconnect = room?.connection === "connected" && room.opponentJoined &&
+    !room.opponentConnected && room.clock?.startedAt;
+  // Keep a live turn announcement for screen readers. The player row shows it visually.
+  const showNotice = !game || Boolean(notice || timedDisconnect) || terminal();
   if (game && terminal()) {
-    const result = resultDetails();
-    label = result.title + " · " + END_REASONS[game.status];
-    status = "Game over";
-    tone = result.title === "Draw" ? "draw" : "check";
-  } else if (game && state.reviewPly !== null) {
-    label = "Reviewing moves";
-    status = "In review";
+    label = resultDetails().title + " · " + END_REASONS[game.status];
+  } else if (timedDisconnect) {
+    label = "Opponent disconnected · Clock running";
   } else if (game && !notice) {
     const check = game.status === "CHECK";
-    const ownTurn = room?.color === game.activeColor;
-    if (room) {
-      label = ownTurn ? (check ? "Your move · In check" : "Your move") : (check ? "Opponent in check" : "Opponent to move");
+    if (computer) {
+      label = computer.failure || (computer.color === game.activeColor
+        ? (check ? "Your move · In check" : "Your move") : "Stockfish is thinking…");
+    } else if (room) {
+      label = room.color === game.activeColor ? (check ? "Your move · In check" : "Your move")
+        : (check ? "Opponent in check" : "Opponent to move");
     } else {
       label = colorName(game.activeColor) + (check ? " in check" : " to move");
     }
-    status = check ? "Check" : "In progress";
-    tone = check ? "check" : "active";
   }
   text(elements.turn, label);
-  text(elements.status, status);
-  elements.turn.className = "turn-pill " + tone;
-  elements.status.className = "status-badge " + tone;
-  $("#panel-status").hidden = terminal();
+  $(".status-row").classList.toggle("sr-only", !showNotice || (reviewing && terminal()));
+  $("#show-result").hidden = !terminal() || reviewing;
 }
 
 function renderBoard() {
@@ -244,16 +247,20 @@ function renderBoard() {
       if (piece?.color === (interactive ? pickedColor() : null)) {
         button.setAttribute("aria-pressed", String(square === selection));
       }
+      const hint = state.reviewPly === null && computer?.hint;
+      button.classList.toggle("hint", square === hint?.from || square === hint?.to);
       button.classList.toggle("selected", square === selection);
       button.classList.toggle("last-move", square === lastMove?.from || square === lastMove?.to);
       button.classList.toggle("in-check", checkedKing);
       button.classList.toggle("premove-square", square === state.premove?.from || square === state.premove?.to);
       if (target) addBoardElement(button, piece ? "move-ring" : "move-dot");
       if (piece) {
-        addBoardElement(button, "chess-piece " + (piece.color === "WHITE" ? "white-piece" : "black-piece"), PIECES[piece.color][piece.type]);
+        const icon = pieceIcon(piece.type, piece.color);
+        icon.classList.add("chess-piece");
+        button.append(icon);
       }
       if (displayRow === 7) addBoardElement(button, "coordinate file-coordinate", square[0]);
-      if (displayCol === 7) addBoardElement(button, "coordinate rank-coordinate", square[1]);
+      if (displayCol === 0) addBoardElement(button, "coordinate rank-coordinate", square[1]);
       board.append(button);
     }
   }
@@ -277,23 +284,21 @@ function renderPlayers() {
   const position = viewPosition();
   const activeColor = state.reviewPly === null && !terminal() && !roomNotice() ? state.game?.activeColor : null;
   const checkColor = position && ["CHECK", "CHECKMATE"].includes(position.status) ? position.activeColor : null;
-  for (const { color, strip, card, indicator } of players) {
+  for (const { color, strip, indicator } of players) {
     const name = state.names[color] || colorName(color);
-    const role = room?.color ? (room.color === color ? "You" : "Opponent") : "";
+    const own = (room || computer)?.color === color;
     const seat = strip.querySelector(".player-role");
-    const customName = name !== colorName(color);
-    text(strip.querySelector(".player-name"), name);
-    text(card.querySelector(".card-player-name"), name);
-    text(seat, [role, customName && colorName(color)].filter(Boolean).join(" · "));
-    seat.hidden = !role && !customName;
-    text(card.querySelector(".card-player-sub"), [role, customName && colorName(color)].filter(Boolean).join(" · "));
-    const active = color === activeColor;
-    strip.classList.toggle("is-active", active);
+    const label = strip.querySelector(".player-name");
+    text(label, name);
+    label.title = name;
+    strip.querySelector(".player-avatar").title = colorName(color);
+    strip.setAttribute("aria-label", colorName(color) + " player");
+    text(seat, own ? "(You)" : "");
+    seat.hidden = !own;
     strip.classList.toggle("is-in-check", color === checkColor);
-    card.classList.toggle("is-active", active);
     text(indicator, color === checkColor
       ? (position.status === "CHECKMATE" ? "Checkmated" : "In check")
-      : (active ? (room?.color === color ? "Your turn" : "To move") : ""));
+      : color === activeColor ? (own ? "Your move" : computer ? (computer.failure ? "Paused" : "Thinking…") : "To move") : "");
     renderCaptures(strip.querySelector(".captured-pieces"), position?.capturedPieces || [], color);
   }
 
@@ -321,7 +326,7 @@ function renderCaptures(tray, captures, color) {
     const group = document.createElement("span");
     group.className = "captured-group";
     group.setAttribute("aria-hidden", "true");
-    group.textContent = PIECES[victim][type];
+    group.append(pieceIcon(type, victim));
     if (count > 1) {
       const amount = document.createElement("small");
       amount.textContent = count;
@@ -341,7 +346,7 @@ function renderHistory() {
     state.historyKey = key;
     elements.history.replaceChildren();
     const count = state.moves.length;
-    text(elements.count, count + (count === 1 ? " move" : " moves"));
+    text(elements.count, String(count));
     if (!count) {
       const note = document.createElement("p");
       note.className = "history-empty";
@@ -383,6 +388,7 @@ function renderReview() {
   const ply = state.reviewPly;
   const box = $("#review-controls");
   box.hidden = ply === null;
+  $(".game-actions").hidden = ply !== null;
   if (box.hidden) return;
   $("#review-prev").disabled = ply === 0;
   $("#review-next").disabled = ply >= state.moves.length;
@@ -399,51 +405,79 @@ function renderMovePreview() {
     preview = "Premove · " + queued.from + " → " + queued.to + (queued.promotion ? "=" + queued.promotion.toUpperCase() : "");
   } else if (selected) {
     preview = destination && destination !== selected ? selected + " → " + destination : selected + " selected";
-  } else if (canPremove()) {
-    preview = "Select a piece to queue a premove.";
   }
+  $(".move-preview").classList.toggle("sr-only", !queued);
   text($("#move-preview"), preview);
   $("#cancel-premove").hidden = !queued;
+}
+
+let tick;
+function updateClocks(clock, activeColor) {
+  if (room) room.clock = clock;
+  clearInterval(tick);
+  if (!clock) return;
+  const start = performance.now();
+  const running = Boolean(clock.startedAt);
+  function paint() {
+    for (const { color } of players) {
+      const timer = $("#" + color.toLowerCase() + "-clock");
+      const active = running && color === activeColor;
+      const remaining = clock[color.toLowerCase()] - (active ? performance.now() - start : 0);
+      const seconds = Math.max(0, Math.ceil(remaining / 1000));
+      timer.hidden = false;
+      timer.classList.toggle("ticking", active);
+      timer.classList.toggle("urgent", seconds <= 20);
+      text(timer, Math.floor(seconds / 60) + ":" + String(seconds % 60).padStart(2, "0"));
+    }
+  }
+  paint();
+  if (running) tick = setInterval(paint, 200);
 }
 
 function renderRoom() {
   if (!room) return;
   text($("#game-mode"), "Online chess");
-  text($("#new-game-label"), "New room");
+  text(elements.newGame, "New room");
   $("#leave-room").hidden = false;
-  $("#room-info").hidden = false;
+  const unavailable = room.connection === "unavailable";
+  $(".game-layout").hidden = unavailable;
+  $("#room-error").hidden = !unavailable;
+  if (unavailable) {
+    text($("#room-error-title"), room.problem?.code === "ROOM_FULL" ? "Room full"
+      : room.problem?.code === "ROOM_NOT_FOUND" ? "Room missing or expired" : "Unable to join");
+    text($("#room-error-detail"), room.problem?.message || "Check your invite or ask your friend for a new link.");
+  }
   const seat = $("#seat-mode");
   seat.hidden = !room.color;
   text(seat, room.color ? "You play " + colorName(room.color).toLowerCase() : "");
-  const connection = { connecting: "Connecting", connected: "Connected", reconnecting: "Reconnecting", unavailable: "Unavailable" };
-  text($("#connection-state"), "Connection · " + connection[room.connection]);
-  const presence = room.opponentConnected ? "Connected" : room.opponentJoined ? "Disconnected" : "Waiting to join";
-  text($("#opponent-state"), "Opponent · " + presence);
-  $("#saved-seat").hidden = !room.color || room.connection === "unavailable";
-  const inviteVisible = room.connection === "connected" && !room.opponentJoined && !terminal();
-  $("#room-invite").hidden = !inviteVisible;
-  $("#copy-invite").hidden = !inviteVisible;
-  $("#rejoin-prompt").hidden = !room.rejoinPrompt || room.connection !== "connected";
+  const waiting = room.connection === "connected" && !room.opponentJoined && !terminal();
+  $("#invite-friend").hidden = !waiting;
+  if (!waiting && elements.invite.open) {
+    elements.invite.close();
+    boardSquare(state.focus || (room.color === "BLACK" ? "h8" : "a1"))?.focus({ preventScroll: true });
+  }
   $("#room-rejoin").hidden = !room.color;
   $("#name-panel").hidden = !room.color;
-  elements.newGame.disabled = false;
 }
 
 function render() {
   renderStatus();
   renderRoom();
+  renderComputer();
   renderPlayers();
   renderBoard();
   renderHistory();
   renderReview();
   renderMovePreview();
-  elements.draw.disabled = !canMove() || !state.game.canClaimDraw;
-  elements.resign.disabled = !canResign();
+  elements.draw.hidden = !canMove() || !state.game.canClaimDraw;
+  elements.resign.hidden = !canResign();
+  const showMoves = Boolean(state.game && (!room || room.opponentJoined));
+  $("#open-moves").hidden = !showMoves;
+  $("#open-moves").disabled = !state.moves.length;
   elements.flip.disabled = !state.game || state.busy;
   elements.flip.setAttribute("aria-pressed", String(state.flipped));
   elements.newGame.disabled = !room && state.busy;
   $("#export").disabled = !state.game || state.busy;
-  $("#show-result").hidden = !terminal();
   renderResult();
 }
 
@@ -525,7 +559,6 @@ async function animateConfirmedMove(move, previousGame, nextGame, generation) {
     animatedPiece.classList.add("piece-animation");
     animatedPiece.style.width = `${width}px`;
     animatedPiece.style.height = `${height}px`;
-    animatedPiece.style.fontSize = getComputedStyle(sourcePiece).fontSize;
     animatedPiece.style.left = "0";
     animatedPiece.style.top = "0";
     animatedPiece.style.transform = `translate3d(${startX}px, ${startY}px, 0)`;
@@ -581,6 +614,7 @@ async function animateConfirmedMove(move, previousGame, nextGame, generation) {
 
 
 function clearSelection() {
+  if (computer) computer.hint = null;
   state.selected = null;
   state.destination = null;
 }
@@ -623,7 +657,13 @@ function renderResult() {
   if (state.resultShown !== state.game.gameId) {
     state.resultShown = state.game.gameId;
     if (elements.promotion.open) elements.promotion.close();
+    elements.more.close();
+    elements.moves.close();
     if ($("#confirm-dialog").open) $("#confirm-dialog").close("cancel");
+    state.reviewPly = null;
+    state.reviewFrame = null;
+    renderReview();
+    $("#show-result").hidden = false;
     elements.result.showModal();
   }
 }
@@ -656,7 +696,7 @@ function announceMove(previous, game) {
   } else if (game.status === "CHECK") {
     message += " " + colorName(game.activeColor) + " is in check.";
   }
-  showFeedback(message, terminal() || game.status === "CHECK" ? "notice" : "success", 5200);
+  showFeedback(message, "sr-only", 5200);
 }
 
 async function applyGame(game, moves, legal, announce = false) {
@@ -677,6 +717,7 @@ async function applyGame(game, moves, legal, announce = false) {
   }
   if (generation !== state.generation) return false;
   state.game = game;
+  rememberGame(game, (room || computer)?.color, terminal(), computer?.level);
   state.moves = moves;
   state.legal = legal;
   state.busy = Boolean(room?.pending);
@@ -727,8 +768,6 @@ async function mutateLocal(type, move) {
     const game = await api(path + target, options);
     if (type !== "move") {
       await applyGame(game, state.moves, []);
-      const result = resultDetails();
-      showFeedback(result.title + ". " + result.reason, "notice", 5200);
       return;
     }
     const [moves, legal] = await Promise.allSettled([api(path + "/moves"), api(path + "/legal-moves")]);
@@ -750,12 +789,124 @@ async function mutateLocal(type, move) {
   }
 }
 
-function seatKey() {
-  return "square-one.room-token." + room.id;
+function renderComputer() {
+  if (!computer) return;
+  const { color, minutes, hint, searching, failure } = computer;
+  $("#computer-tools").hidden = state.reviewPly !== null || (terminal() && !failure);
+  $(".practice-actions").hidden = !state.game || terminal() || minutes !== 0;
+  $("#hint").disabled = !canMove() || searching || Boolean(hint);
+  $("#undo").disabled = state.busy || state.moves.length < (color === "WHITE" ? 1 : 2);
+  $("#retry-computer").hidden = !failure || state.busy;
+  const suffix = hint?.promotion ? " · Promote to " + PROMOTIONS[hint.promotion].toLowerCase() : "";
+  text($("#computer-message"), failure || (hint ? "Try " + hint.from + " → " + hint.to + suffix
+    : searching && state.game?.activeColor === color ? "Finding a hint…" : ""));
 }
 
-function reminderKey() {
-  return seatKey() + ".rejoin-reminder." + room.color;
+async function askStockfish(forHint = false) {
+  const game = state.game;
+  if (!game || terminal() || state.busy || computer.searching) return;
+  if (forHint !== (game.activeColor === computer.color)) return;
+  computer.searching = true;
+  computer.failure = "";
+  renderComputer();
+  try {
+    const move = await computer.engine.search(state.moves, state.legal, forHint ? 5 : computer.level);
+    if (!move || game !== state.game || state.busy) return;
+    if (forHint) {
+      if (canMove()) computer.hint = move;
+    } else {
+      computer.searching = false;
+      void updateComputer("move", move);
+    }
+  } catch {
+    computer.failure = "Stockfish is unavailable. Check your connection and retry.";
+  } finally {
+    computer.searching = false;
+    render();
+  }
+}
+
+async function updateComputer(type, move, settings) {
+  if (state.busy) return;
+  if (computer.searching || settings) computer.engine.stop();
+  clearTimeout(computer.deadline);
+  if (settings) computer.newSettings = settings;
+  state.busy = true;
+  state.error = false;
+  computer.failure = "";
+  clearSelection();
+  showFeedback();
+  render();
+  try {
+    let snapshot;
+    if (computer.newSettings) {
+      snapshot = await api("", { method: "POST", body: JSON.stringify(computer.newSettings) });
+      computer.newSettings = null;
+      clearGame();
+      history.replaceState(null, "", location.pathname + "?computer");
+    } else {
+      const id = state.game?.gameId || sessionStorage.getItem(COMPUTER_GAME_KEY);
+      if (!id) return window.location.replace("./#computer");
+      snapshot = await api("/" + encodeURIComponent(id), type ? {
+        method: "POST", body: JSON.stringify({ type, move, revision: computer.revision })
+      } : {});
+    }
+    const { game, moves, legal, clock, revision } = snapshot;
+    Object.assign(computer, snapshot.settings, { revision });
+    const { color, level } = computer;
+    if (!state.game) state.flipped = color === "BLACK";
+    state.names[color] = colorName(color);
+    state.names[otherColor(color)] = "Stockfish · " + levels[level - 1].name;
+    updateClocks(clock, game.activeColor);
+    const received = performance.now();
+    await applyGame(game, moves, legal, true);
+    if (clock?.startedAt) {
+      const remaining = clock[game.activeColor.toLowerCase()];
+      computer.deadline = setTimeout(() => void updateComputer(), remaining + 50 - (performance.now() - received));
+    }
+    if (terminal()) computer.engine.stop();
+    else if (game.activeColor !== color) void askStockfish();
+  } catch (error) {
+    state.busy = false;
+    state.error = true;
+    if (error.status === 404) {
+      sessionStorage.removeItem(COMPUTER_GAME_KEY);
+      window.location.replace("./#computer");
+      return;
+    }
+    computer.failure = error.message;
+    render();
+  }
+}
+
+function enterComputer() {
+  text($("#game-mode"), "Play vs computer");
+  text(elements.newGame, "New game & difficulty");
+  text($("#rematch-status"), "Swap colors at the same difficulty.");
+  $("#change-settings").hidden = $("#engine-info").hidden = false;
+  $("#name-panel").hidden = true;
+  $("#hint").addEventListener("click", () => void askStockfish(true));
+  $("#undo").addEventListener("click", () => void updateComputer("undo"));
+  $("#retry-computer").addEventListener("click", () => {
+    if (canMove()) void askStockfish(true);
+    else void updateComputer();
+  });
+  window.addEventListener("pagehide", () => {
+    computer.engine.stop();
+    clearTimeout(computer.deadline);
+    clearInterval(tick);
+  });
+  window.addEventListener("pageshow", event => {
+    if (event.persisted) window.location.reload();
+  });
+  const settings = query.get("computer") === "new" ? {
+    color: query.get("color"), level: Number(query.get("level")), minutes: Number(query.get("minutes"))
+  } : null;
+  void updateComputer(null, null, settings);
+}
+
+function seatKey() {
+  return "square-one.room-token." + room.id;
 }
 
 function enterRoom() {
@@ -764,7 +915,7 @@ function enterRoom() {
     const safe = new URL(window.location.href);
     safe.hash = "";
     window.history.replaceState(null, "", safe);
-    showFeedback("This room link is invalid. Check the link or return home.", "error");
+    room.problem = { message: "This room link is invalid. Check the link or return home." };
     render();
     return;
   }
@@ -784,7 +935,8 @@ function enterRoom() {
     () => ({
       type: room.creating ? "create" : room.rejoining ? "resume" : "join",
       roomId: room.id,
-      token: room.token
+      token: room.token,
+      preferences: room.creating ? JSON.parse(sessionStorage.getItem("square-one.create." + room.id)) : undefined
     }),
     (connection) => {
       room.epoch++;
@@ -845,6 +997,7 @@ async function receiveRoom(message, invite) {
     room.transport.disconnect();
     room.transport = null;
     room.connection = "unavailable";
+    room.problem = message;
     if (room.rejoining) {
       window.history.replaceState(null, "", invite);
     } else if (["ROOM_FULL", "ROOM_NOT_FOUND"].includes(message.code)) {
@@ -855,18 +1008,18 @@ async function receiveRoom(message, invite) {
   room.pending = null;
   state.busy = false;
   render();
-  showFeedback(message.message, "error", room.connection === "unavailable" ? 0 : 6500);
+  if (room.connection !== "unavailable") showFeedback(message.message, "error", 6500);
 }
 
 async function syncRoom(message, invite) {
   const first = room.color === null;
   const changed = message.revision !== room.revision;
-  const wasTerminal = terminal();
   room.connection = "connected";
   room.color = message.color;
   room.opponentJoined = message.opponentJoined;
   room.opponentConnected = message.opponentConnected;
   room.resignedColor = message.resignedColor;
+  updateClocks(message.clock, message.game.activeColor);
   room.offer = message.offer;
   text($("#show-result"), room.offer && room.offer !== room.color ? "Accept rematch?" : "Game result");
   room.revision = message.revision;
@@ -877,9 +1030,8 @@ async function syncRoom(message, invite) {
     if (room.creating || room.rejoining) window.history.replaceState(null, "", invite);
     room.creating = false;
     room.rejoining = false;
-    sessionStorage.setItem(LAST_ROOM_KEY, room.id);
+    sessionStorage.removeItem("square-one.create." + room.id);
     $("#rejoin-link").value = roomUrl(room.id, room.token).href;
-    room.rejoinPrompt = !sessionStorage.getItem(reminderKey());
     setupNameForm();
   }
   const names = { WHITE: message.whiteName || "", BLACK: message.blackName || "" };
@@ -893,12 +1045,7 @@ async function syncRoom(message, invite) {
     if (elements.promotion.open) elements.promotion.close();
   }
   if (!room.opponentConnected) cancelPremove();
-  const sameMoveCount = state.game?.moveCount === message.game.moveCount;
   if (!await applyGame(message.game, message.history, message.legalMoves, changed && !first)) return;
-  if (changed && sameMoveCount && !wasTerminal && terminal()) {
-    const result = resultDetails();
-    showFeedback(result.title + ". " + result.reason, "notice", 5200);
-  }
   if (state.premove && canMove()) {
     const queued = state.premove;
     cancelPremove();
@@ -913,6 +1060,10 @@ async function syncRoom(message, invite) {
 }
 
 function sendMove(type, move) {
+  if (computer) {
+    void updateComputer(type, move);
+    return;
+  }
   if (!room) {
     void mutateLocal(type, move);
     return;
@@ -1002,6 +1153,7 @@ function activateSquare(square) {
     return;
   }
   if (piece?.color === color) {
+    if (computer) computer.hint = null;
     state.selected = square;
     state.destination = null;
     render();
@@ -1023,7 +1175,7 @@ function activateSquare(square) {
     if (premoving && canPremove()) {
       state.premove = move;
       clearSelection();
-      showFeedback("Premove queued. It will play if legal on your turn.", "notice", 3800);
+      showFeedback();
       render();
     } else if (!premoving && canMove()) {
       sendMove("move", move);
@@ -1041,7 +1193,7 @@ function openPromotion(moves, color, choose) {
     const piece = PROMOTIONS[move.promotion];
     button.type = "button";
     button.className = "promotion-option";
-    addBoardElement(button, "promotion-piece", PIECES[color][piece]);
+    button.append(pieceIcon(piece, color));
     const label = document.createElement("span");
     label.textContent = piece[0] + piece.slice(1).toLowerCase();
     button.append(label);
@@ -1055,35 +1207,40 @@ function openPromotion(moves, color, choose) {
   options.firstElementChild.focus();
 }
 
+function leaveReminder() {
+  return room.clock?.startedAt ? "The clock will keep running. Save your private rejoin link to return."
+    : "Save your private rejoin link if you want to return later.";
+}
+
 async function startNewGame() {
   if (state.busy && !room) return;
   cancelPremove();
   render();
   if (room) {
-    if (room.color && !terminal() && !await confirmAction("Create a new room?",
-      "This leaves the current room. Your private rejoin link can bring you back.", "Create room")) return;
-    window.location.assign("play.html?online=new");
+    if (room.color && !terminal() && !await confirmAction("Create a new room?", leaveReminder(), "Create room")) return;
+    window.location.assign("./#create");
   } else {
     if (state.game && !terminal() && !await confirmAction("Start a new game?",
       "The current board will be replaced in this tab.", "Start game")) return;
-    await loadLocal(true);
+    if (computer) window.location.assign("./#computer");
+    else await loadLocal(true);
   }
 }
 
 async function leaveRoom(event) {
-  if (!room?.color || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+  if (!room?.color || terminal() || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
   event.preventDefault();
   const destination = event.currentTarget.href;
   cancelPremove();
   render();
-  if (await confirmAction("Leave this room?", "Save your private rejoin link if you want to return later.", "Leave room")) {
+  if (await confirmAction("Leave this room?", leaveReminder(), "Leave room")) {
     window.location.assign(destination);
   }
 }
 
 async function resign() {
   if (!canResign()) return;
-  const side = room?.color || state.game.activeColor;
+  const side = (room || computer)?.color || state.game.activeColor;
   cancelPremove();
   render();
   const agreed = await confirmAction("Resign the game?",
@@ -1109,16 +1266,8 @@ function selectInput(input) {
   input.select();
 }
 
-function dismissRejoinPrompt() {
-  sessionStorage.setItem(reminderKey(), "seen");
-  room.rejoinPrompt = false;
-  renderRoom();
-  const next = $("#copy-invite").hidden ? $("#room-rejoin summary") : $("#copy-invite");
-  next.focus({ preventScroll: true });
-}
-
 function setupNameForm() {
-  text($("#name-title"), room ? "Your display name" : "Player names");
+  text($("#name-title"), room ? "Edit display name" : "Edit player names");
   for (const player of players) {
     const label = player.name.closest("label");
     label.hidden = Boolean(room && room.color !== player.color);
@@ -1180,11 +1329,33 @@ $("#cancel-premove").addEventListener("click", () => {
   render();
   boardSquare(state.focus)?.focus({ preventScroll: true });
 });
-elements.newGame.addEventListener("click", () => void startNewGame());
-elements.resign.addEventListener("click", () => void resign());
+$("#open-more").addEventListener("click", () => elements.more.showModal());
+elements.more.addEventListener("close", () => {
+  $("#name-panel").open = false;
+  $("#rejoin-link").hidden = true;
+  text($("#name-feedback"), "");
+  text($("#rejoin-feedback"), "");
+});
+for (const dialog of [elements.more, elements.moves, elements.invite]) {
+  dialog.addEventListener("click", event => {
+    if (event.target !== dialog) return;
+    const rect = dialog.getBoundingClientRect();
+    if (event.clientX < rect.left || event.clientX > rect.right ||
+        event.clientY < rect.top || event.clientY > rect.bottom) dialog.close();
+  });
+}
+elements.newGame.addEventListener("click", () => {
+  elements.more.close();
+  void startNewGame();
+});
+elements.resign.addEventListener("click", () => {
+  elements.more.close();
+  void resign();
+});
 elements.draw.addEventListener("click", () => {
   if (canMove() && state.game.canClaimDraw) {
-    void confirmAction("Claim a draw?", "This ends the game with a draw.", "Claim draw")
+    elements.more.close();
+    void confirmAction("Claim a draw?", "This position qualifies under the threefold repetition or 50-move rule. Claiming ends the game.", "Claim draw")
       .then(agreed => { if (agreed && canMove() && state.game.canClaimDraw) sendMove("draw"); });
   }
 });
@@ -1195,7 +1366,10 @@ elements.flip.addEventListener("click", () => {
 for (const link of [$("#home-link"), $("#leave-room"), $("#result-home")]) {
   link.addEventListener("click", (event) => void leaveRoom(event));
 }
-$("#export").addEventListener("click", () => exportGame(state.game, state.names, room?.resignedColor));
+$("#export").addEventListener("click", () => {
+  exportGame(state.game, state.names, room?.resignedColor || (state.game.status === "RESIGNED" && computer?.color));
+  elements.more.close();
+});
 $("#show-result").addEventListener("click", () => elements.result.showModal());
 $("#play-again").addEventListener("click", () => {
   if (room) {
@@ -1203,11 +1377,13 @@ $("#play-again").addEventListener("click", () => {
     return;
   }
   elements.result.close();
-  void startNewGame();
+  if (computer) {
+    const { color, level, minutes } = computer;
+    void updateComputer(null, null, { color: otherColor(color), level, minutes });
+  } else void startNewGame();
 });
 $("#review-result").addEventListener("click", () => {
   elements.result.close();
-  $("#history-panel").open = true;
   void reviewPosition(0, true);
 });
 $("#review-prev").addEventListener("click", () => void reviewPosition(state.reviewPly - 1));
@@ -1218,19 +1394,50 @@ $("#review-exit").addEventListener("click", () => {
 });
 elements.history.addEventListener("click", (event) => {
   const move = event.target.closest("[data-ply]");
-  if (move) void reviewPosition(Number(move.dataset.ply), true);
+  if (move) {
+    elements.moves.close();
+    void reviewPosition(Number(move.dataset.ply), true);
+  }
 });
 $("#review-position").tabIndex = -1;
-function updateCompactHistory() {
-  $("#history-panel").open = !compact.matches;
+function scrollToCurrentMove() {
+  const cell = elements.history.querySelector('[aria-current="step"]');
+  if (cell) elements.history.scrollTop = cell.offsetTop - (elements.history.clientHeight - cell.offsetHeight) / 2;
 }
-compact.addEventListener("change", updateCompactHistory);
-updateCompactHistory();
+
+$("#open-moves").addEventListener("click", () => {
+  elements.moves.showModal();
+  scrollToCurrentMove();
+});
+render();
 
 if (room) {
   const invite = $("#invite-link");
   const inviteFeedback = $("#invite-feedback");
   const rejoin = $("#rejoin-link");
+  $("#share-invite").hidden = typeof navigator.share !== "function";
+  $("#share-invite").addEventListener("click", async () => {
+    try {
+      await navigator.share({ title: "Square One Chess", text: "Play chess with me", url: invite.value });
+    } catch (error) {
+      if (error.name !== "AbortError") text(inviteFeedback, "Unable to share. Copy the invite link instead.");
+    }
+  });
+  $("#invite-friend").addEventListener("click", async () => {
+    text(inviteFeedback, "");
+    invite.hidden = true;
+    elements.invite.showModal();
+    const image = $("#invite-qr");
+    if (image.src) return;
+    try {
+      const { renderSVG } = await import("./vendor/uqr.js");
+      const svg = renderSVG(invite.value, { ecc: "M", border: 4 });
+      image.src = "data:image/svg+xml," + encodeURIComponent(svg);
+      image.hidden = false;
+    } catch {
+      text(inviteFeedback, "QR code unavailable. Copy the invite link instead.");
+    }
+  });
   $("#copy-invite").addEventListener("click", () =>
     void copyValue(invite.value, inviteFeedback, "Invite link copied.", () => selectInput(invite)));
   $("#copy-room-code").addEventListener("click", () =>
@@ -1241,15 +1448,7 @@ if (room) {
       window.getSelection().addRange(range);
     }));
   $("#copy-rejoin").addEventListener("click", () =>
-    void copyValue(rejoin.value, $("#rejoin-feedback"), "Private rejoin link copied.", () => selectInput(rejoin)));
-  $("#copy-rejoin-once").addEventListener("click", async () => {
-    const copied = await copyValue(rejoin.value, inviteFeedback, "Private rejoin link copied.", () => {
-      $("#room-rejoin").open = true;
-      selectInput(rejoin);
-    });
-    if (copied) dismissRejoinPrompt();
-  });
-  $("#dismiss-rejoin").addEventListener("click", dismissRejoinPrompt);
+    void copyValue(rejoin.value, $("#rejoin-feedback"), "Copied. Keep this link private to protect your seat.", () => selectInput(rejoin)));
   window.addEventListener("pagehide", () => {
     room.epoch++;
     room.transport?.disconnect();
@@ -1259,6 +1458,8 @@ if (room) {
     if (event.persisted && room.connection !== "unavailable") enterRoom();
   });
   enterRoom();
+} else if (computer) {
+  enterComputer();
 } else {
   try {
     const saved = JSON.parse(localStorage.getItem(LOCAL_NAMES_KEY));
@@ -1269,5 +1470,7 @@ if (room) {
     // The game remains usable when preferences are unavailable.
   }
   setupNameForm();
-  void loadLocal();
+  const fresh = query.get("local") === "new";
+  if (fresh) history.replaceState(null, "", location.pathname);
+  void loadLocal(fresh);
 }

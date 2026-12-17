@@ -5,13 +5,18 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.sameer.chess.model.Color;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.net.http.WebSocket;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.util.HexFormat;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletionStage;
@@ -115,6 +120,101 @@ class ChessRoomTests {
             assertEquals("e4", snapshot.history().getFirst().to());
             assertEquals("Knight", snapshot.whiteName());
             assertEquals(com.sameer.chess.model.Color.WHITE, snapshot.resignedColor());
+        }
+    }
+
+    @Test
+    void clocksChargeOnlyTheSideToMoveAndStopAtZero() {
+        RoomClock start = RoomClock.waiting(3);
+        assertEquals(start, start.settle(Color.WHITE, 1234, false));
+        RoomClock moved = start.start(1000).settle(Color.WHITE, 3123, false);
+        assertEquals(177877, moved.white());
+        assertEquals(180000, moved.black());
+        assertFalse(moved.due(Color.BLACK, 183122));
+        assertTrue(moved.due(Color.BLACK, 183123));
+        RoomClock expired = moved.settle(Color.BLACK, 183124, true);
+        assertTrue(expired.expired());
+        assertEquals(177877, expired.white());
+        assertEquals(0, expired.startedAt());
+    }
+
+    @Test
+    void runningClockFinishesWithoutAMoveEvenWhenOpponentIsAway() throws Exception {
+        UUID id = UUID.randomUUID();
+        UUID token = UUID.randomUUID();
+        String hash = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
+                .digest(token.toString().getBytes(StandardCharsets.US_ASCII)));
+        RoomStore store = new RoomStore(json, roomData.toString());
+        try (var white = new RoomSocket()) {
+            store.save(id, new RoomStore.Snapshot(hash, "other", List.of(), false, null, null, null,
+                    new RoomClock(3, 1500, 180000, System.currentTimeMillis())));
+            white.enter("resume", id, token);
+            assertTrue(white.receive("state").at("/clock/white").asLong() > 0);
+            JsonNode ended = white.receive("state");
+            assertEquals("TIMEOUT", ended.at("/game/status").asString());
+            assertEquals(0, ended.at("/clock/white").asLong());
+            assertTrue(store.load(id).clock().expired());
+        }
+    }
+
+    @Test
+    void expiredClockIsAdjudicatedOnRejoinAndRejectsLateMoves() throws Exception {
+        UUID id = UUID.randomUUID();
+        UUID token = UUID.randomUUID();
+        String hash = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
+                .digest(token.toString().getBytes(StandardCharsets.US_ASCII)));
+        RoomStore store = new RoomStore(json, roomData.toString());
+        store.save(id, new RoomStore.Snapshot(hash, "other", List.of(), false, null, null, null,
+                new RoomClock(3, 20, 180000, System.currentTimeMillis() - 1000)));
+        try (var white = new RoomSocket()) {
+            white.enter("resume", id, token);
+            JsonNode ended = white.receive("state");
+            assertEquals("TIMEOUT", ended.at("/game/status").asString());
+            assertTrue(ended.path("legalMoves").isEmpty());
+            assertEquals(0, ended.at("/clock/white").asLong());
+            assertTrue(store.load(id).clock().expired());
+            white.move(0, "e2", "e4");
+            assertEquals("STALE_POSITION", white.receive("error").path("code").asString());
+        }
+    }
+
+    @Test
+    void validatesPreferencesAndKeepsRandomColorAcrossRetries() throws Exception {
+        UUID id = UUID.randomUUID();
+        UUID token = UUID.randomUUID();
+        try (var host = new RoomSocket(); var retry = new RoomSocket(); var guest = new RoomSocket()) {
+            for (var preferences : List.of(Map.of("side", "GREEN", "minutes", 5),
+                    Map.of("side", "WHITE", "minutes", -1),
+                    Map.of("side", "WHITE", "minutes", 5, "name", "x".repeat(25)))) {
+                host.send(Map.of("type", "create", "roomId", id, "token", token, "preferences", preferences));
+                assertEquals("INVALID_PREFERENCES", host.receive("error").path("code").asString());
+            }
+            host.send(Map.of("type", "create", "roomId", id, "token", token,
+                    "preferences", Map.of("side", "RANDOM", "minutes", 5, "name", "River")));
+            JsonNode waiting = host.receive("state");
+            Color side = Color.valueOf(waiting.path("color").asString());
+            assertEquals(0, waiting.at("/clock/startedAt").asLong());
+            retry.enter("create", id, token);
+            assertEquals(side.name(), retry.receive("state").path("color").asString());
+            guest.enter("join", id, UUID.randomUUID());
+            JsonNode joined = guest.receive("state");
+            assertEquals(side.opposite().name(), joined.path("color").asString());
+            assertTrue(joined.at("/clock/startedAt").asLong() > 0);
+            assertEquals(300000, joined.at("/clock/black").asLong());
+        }
+    }
+
+    @Test
+    void oldUntimedRoomFilesStillLoad() throws Exception {
+        UUID id = UUID.randomUUID();
+        Files.writeString(roomData.resolve(id + ".json"), """
+                {"whiteSeatHash":"host","blackSeatHash":null,"history":[],"drawClaimed":false}
+                """);
+        try (var guest = new RoomSocket()) {
+            guest.enter("join", id, UUID.randomUUID());
+            JsonNode joined = guest.receive("state");
+            assertEquals("BLACK", joined.path("color").asString());
+            assertTrue(joined.path("clock").isNull());
         }
     }
 

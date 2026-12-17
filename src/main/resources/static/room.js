@@ -1,8 +1,21 @@
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export const COMPUTER_GAME_KEY = "square-one.computer";
+export const LOCAL_GAME_KEY = "square-one.game-id";
 export const LAST_ROOM_KEY = "square-one.last-room";
 
 export function normalizeRoomId(value) {
   return UUID_PATTERN.test(value) ? value.toLowerCase() : null;
+}
+
+export function rememberGame(game, color, finished, level) {
+  const key = level ? COMPUTER_GAME_KEY : color ? LAST_ROOM_KEY : LOCAL_GAME_KEY;
+  const side = color || game.activeColor;
+  const summary = {
+    id: game.gameId, moves: game.moveCount, finished, level,
+    color: side[0] + side.slice(1).toLowerCase()
+  };
+  sessionStorage.setItem(key, game.gameId);
+  sessionStorage.setItem(key + ".summary", JSON.stringify(summary));
 }
 
 export function roomUrl(roomId, rejoinToken = null) {
@@ -34,10 +47,23 @@ export function roomCode(id) {
   return code.slice(0, 5) + "-" + code.slice(5);
 }
 
+function inviteCharacters(value) {
+  const code = value.trim().toUpperCase().replace(/[ -]/g, "");
+  return code.length <= 10 && [...code].every(char => alphabet.includes(char)) ? code : "";
+}
+
+export function formatRoomInput(value) {
+  // A manually typed UUID becomes unambiguous at its first separator.
+  if (/^[a-f0-9]{5}-[a-f0-9]{3}-$/i.test(value)) return value.replace("-", "");
+  if (/^[a-f0-9]{8}-/i.test(value)) return value;
+  const code = inviteCharacters(value);
+  return code.length > 5 ? code.slice(0, 5) + "-" + code.slice(5) : value;
+}
+
 export function parseRoomLink(value) {
   const input = value.trim();
-  const code = input.toUpperCase().replace(/[ -]/g, "");
-  if (code.length === 10 && [...code].every(char => alphabet.includes(char))) {
+  const code = inviteCharacters(input);
+  if (code.length === 10) {
     return roomUrl(codeId([...code].reduce((n, char) => n * 32n + BigInt(alphabet.indexOf(char)), 0n)));
   }
   const roomId = normalizeRoomId(input);

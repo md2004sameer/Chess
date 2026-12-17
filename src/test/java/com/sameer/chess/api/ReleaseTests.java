@@ -22,7 +22,7 @@ import tools.jackson.databind.json.JsonMapper;
 class ReleaseTests {
     private final JsonMapper json = JsonMapper.builder().build();
     private final RoomStore.Snapshot snapshot = new RoomStore.Snapshot("seat", "other",
-            List.of(new MoveDto("e2", "e4", null)), false, null, "River", "Sky");
+            List.of(new MoveDto("e2", "e4", null)), false, null, "River", "Sky", null);
 
     @Test
     void boundedCreationAndSeparateClients() throws Exception {
@@ -63,14 +63,14 @@ class ReleaseTests {
         UUID id = UUID.randomUUID();
         try (var database = openDatabase()) {
             var store = new RoomStore(json, ".", Optional.of(database));
-            store.save(id, snapshot.reserveBlack("first"));
+            store.save(id, new RoomStore.Snapshot(null, "other", List.of(), false, null, null, null, null));
             store.save(id, snapshot);
         }
         try (var database = openDatabase()) {
             var store = new RoomStore(json, ".", Optional.of(database));
             assertEquals(snapshot, store.load(id));
             assertThrows(java.io.IOException.class, () -> store.save(id,
-                    new RoomStore.Snapshot("different", null, List.of(), false, null, null, null)));
+                    new RoomStore.Snapshot("different", "other", List.of(), false, null, null, null, null)));
             assertEquals(snapshot, store.load(id));
             store.expire(Instant.EPOCH, Set.of(id));
             assertEquals(snapshot, store.load(id));
