@@ -29,17 +29,17 @@ public final class ComputerGameController {
     }
 
     @GetMapping("/{id}")
-    public ComputerGame.Snapshot read(@PathVariable UUID id) {
+    public ComputerGame.Snapshot read(@PathVariable("id") UUID id) {
         return find(id).update(null);
     }
 
     @PostMapping("/{id}")
-    public ComputerGame.Snapshot play(@PathVariable UUID id, @RequestBody ComputerGame.Action action) {
+    public ComputerGame.Snapshot play(@PathVariable("id") UUID id, @RequestBody ComputerGame.Action action) {
         return find(id).update(action);
     }
 
     @GetMapping("/{id}/positions/{ply}")
-    public PositionDto position(@PathVariable UUID id, @PathVariable int ply) {
+    public PositionDto position(@PathVariable("id") UUID id, @PathVariable("ply") int ply) {
         return find(id).position(ply);
     }
 

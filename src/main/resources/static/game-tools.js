@@ -48,23 +48,39 @@ export function setupSound(button) {
     try { localStorage.setItem("square-one.sound", enabled ? "on" : "off"); } catch {}
   });
   update();
-  return (check, capture) => {
+  // A brief wooden tap for the landing and a lower double knock on captures.
+  function note(start, hz, seconds, gain, endHz = hz) {
+    const oscillator = context.createOscillator();
+    const volume = context.createGain();
+    oscillator.type = "sine";
+    oscillator.frequency.setValueAtTime(hz, start);
+    oscillator.frequency.exponentialRampToValueAtTime(endHz, start + seconds);
+    volume.gain.setValueAtTime(0, start);
+    volume.gain.linearRampToValueAtTime(gain, start + .003);
+    volume.gain.exponentialRampToValueAtTime(.0001, start + seconds);
+    oscillator.connect(volume).connect(context.destination);
+    oscillator.start(start);
+    oscillator.stop(start + seconds);
+  }
+
+  return (status, capture) => {
     if (!enabled || context?.state !== "running") return;
     const now = context.currentTime;
-    const notes = check ? [520, 740] : [capture ? 175 : 330];
-    notes.forEach((frequency, i) => {
-      const start = now + i * 0.09;
-      const tone = context.createOscillator();
-      const volume = context.createGain();
-      tone.type = "triangle";
-      tone.frequency.setValueAtTime(frequency, start);
-      tone.frequency.exponentialRampToValueAtTime(frequency * 0.72, start + 0.08);
-      volume.gain.setValueAtTime(0, start);
-      volume.gain.linearRampToValueAtTime(0.09, start + 0.005);
-      volume.gain.exponentialRampToValueAtTime(0.0001, start + 0.14);
-      tone.connect(volume).connect(context.destination);
-      tone.start(start);
-      tone.stop(start + 0.15);
-    });
+    if (capture) {
+      note(now, 286, .12, .19, 165);
+      note(now, 1250, .05, .06, 930);
+      note(now + .046, 427, .11, .13, 264);
+    } else {
+      note(now, 570, .095, .14, 395);
+      note(now, 1430, .058, .065, 980);
+      note(now, 2840, .035, .02);
+    }
+    if (status === "CHECK") {
+      note(now + .06, 659, .18, .075);
+      note(now + .14, 880, .24, .08);
+    } else if (status === "CHECKMATE") {
+      [523.25, 392, 329.63, 261.63].forEach((hz, i) =>
+        note(now + .06 + i * .105, hz, .48, .085));
+    }
   };
 }

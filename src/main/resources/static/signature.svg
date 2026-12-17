@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg">
+  <!-- The light comes from the upper left. Both sides share the same silhouettes. -->
+  <defs>
+    <g id="pedestal">
+      <path d="M28 115V109Q28 98 37 96Q64 91 91 96Q100 98 100 109V115Z"/>
+      <path d="M30 110Q30 100 40 98Q60 94 88 97Q39 96 30 110Z" fill="white" opacity=".15" stroke="none"/>
+      <path d="M90 97Q99 99 99 109V114H96Q97 102 90 97Z" fill="#160f10" opacity=".18" stroke="none"/>
+    </g>
+  </defs>
+
+  <symbol id="PAWN" viewBox="0 0 128 128">
+    <path d="M32 115Q32 102 41 96Q54 89 55 73H47L45 66L54 60A16.5 16.5 0 1 1 74 60L83 66L81 73H73Q74 89 87 96Q96 102 96 115Z"/>
+    <g stroke="none">
+      <path d="M66 31C78 40 78 58 62 60H72C87 50 76 31 66 31ZM72 61L82 66L80 72H72L74 66Z
+               M55 72H73Q73 88 89 99Q70 92 55 72Z" fill="#150f10" opacity=".2"/>
+      <path d="M50 51Q47 36 62 32Q52 37 50 51ZM35 112Q35 103 43 97Q52 92 55 82Q54 94 45 100Q39 104 35 112Z" fill="white" opacity=".23"/>
+    </g>
+  </symbol>
+
+  <symbol id="ROOK" viewBox="0 0 128 128">
+    <path d="M38 98L43 50H85L90 98Z"/>
+    <path d="M51 53Q76 51 80 95H89L84 52Z" fill="#150f10" stroke="none" opacity=".2"/>
+    <path d="M43 54Q35 52 35 44L33 28Q38 25 46 25L49 37H55L56 23Q64 21 72 23L73 37H79L82 25Q90 25 95 28L93 44Q93 52 85 54Q64 50 43 54Z"/>
+    <path d="M89 28L93 29L91 45Q91 51 84 52L73 51Q86 50 87 41Z" fill="#150f10" stroke="none" opacity=".2"/>
+    <use href="#pedestal"/>
+  </symbol>
+
+  <symbol id="KNIGHT" viewBox="0 0 128 128">
+    <path d="M39 98Q42 84 58 73Q71 65 66 57Q58 68 48 68Q43 68 40 74Q38 78 29 75Q17 71 23 62L33 48C37 43 36 35 43 30Q47 28 47 22Q49 11 54 16L62 24C95 28 107 60 95 96L94 99Z"/>
+    <g stroke="none">
+      <path d="M73 28C101 45 91 73 82 83Q77 89 76 94L93 96C104 60 93 37 73 28Z
+               M41 65Q45 60 49 62C57 64 67 54 69 46Q74 59 62 68Q69 62 66 55Q55 68 48 66Q44 66 40 72Z" fill="#150f10" opacity=".2"/>
+      <path d="M24 70Q22 67 25 62L36 47C40 39 38 36 48 30Q42 35 40 44Q39 49 32 57Q26 64 24 70Z" fill="white" opacity=".23"/>
+      <path d="M47 44C48 37 53 34 56 37Q60 41 52 43Z" fill="currentColor"/>
+    </g>
+    <use href="#pedestal"/>
+  </symbol>
+
+  <symbol id="BISHOP" viewBox="0 0 128 128">
+    <path d="M47 96C26 77 33 46 58 28A9 9 0 1 1 73 22Q58 41 58 66H68Q68 45 76 32C99 55 98 80 81 96Z"/>
+    <path d="M77 36C92 57 91 84 64 94L81 95C99 75 94 54 77 36ZM70 18L72 22Q57 41 57 66H53Q53 39 70 18Z" fill="#150f10" stroke="none" opacity=".2"/>
+    <path d="M39 76Q29 55 61 29Q37 54 39 76Z" fill="white" stroke="none" opacity=".25"/>
+    <use href="#pedestal"/>
+  </symbol>
+
+  <symbol id="QUEEN" viewBox="0 0 128 128">
+    <path d="M39 97L22 56A10 10 0 1 1 32 51L44 63L45 35A10.5 10.5 0 1 1 55 34L64 58L73 34A10.5 10.5 0 1 1 83 35L84 63L96 51A10 10 0 1 1 106 56L89 97Z"/>
+    <path d="M106 38Q117 48 104 55L88 95L63 94Q88 88 101 53Q110 49 106 38ZM81 16Q92 23 82 34L83 61L79 36Q87 24 81 16ZM51 16Q64 22 54 34L62 57L50 33Q58 24 51 16Z" fill="#150f10" stroke="none" opacity=".2"/>
+    <use href="#pedestal"/>
+  </symbol>
+
+  <symbol id="KING" viewBox="0 0 128 128">
+    <path fill-rule="evenodd" d="M39 97L23 80C5 60 21 27 55 41L57 32H49V20H58V12H70V20H79V32H71L73 41C107 27 123 60 105 80L89 97Z
+        M54 78V60C44 52 32 59 39 68L48 78Z
+        M74 78V60C84 52 96 59 89 68L80 78Z"/>
+    <path d="M95 39C115 45 116 67 103 80L88 95L81 94L101 74Q116 55 95 39Z" fill="#150f10" stroke="none" opacity=".17"/>
+    <path d="M19 67Q16 47 36 41Q21 48 19 67Z" fill="white" stroke="none" opacity=".24"/>
+    <use href="#pedestal"/>
+  </symbol>
+</svg>

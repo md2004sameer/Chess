@@ -1,8 +1,15 @@
 package com.sameer.chess.api;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 import java.util.List;
 import org.junit.jupiter.api.Test;
+import org.springframework.http.MediaType;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerAdapter;
 import com.sameer.chess.api.ComputerGame.Action;
 import com.sameer.chess.api.ComputerGame.Settings;
 import com.sameer.chess.api.dto.MoveRequest;
@@ -11,6 +18,26 @@ import com.sameer.chess.api.error.InvalidRequestException;
 import com.sameer.chess.model.Color;
 
 class ComputerGameTests {
+    @Test
+    void bothSidesCanMoveResumeAndReviewWithoutCompilerParameterNames() throws Exception {
+        var controller = new ComputerGameController();
+        var mvc = MockMvcBuilders.standaloneSetup(controller).build();
+        // Editor builds can omit the -parameters metadata supplied by Gradle.
+        mvc.getDispatcherServlet().getWebApplicationContext()
+                .getBean(RequestMappingHandlerAdapter.class).setParameterNameDiscoverer(null);
+        var id = controller.create(new Settings(Color.WHITE, 2, 0)).game().gameId();
+        String path = "/api/computer/{id}";
+        mvc.perform(post(path, id).contentType(MediaType.APPLICATION_JSON).content("""
+                {"type":"move","revision":0,"move":{"from":"e2","to":"e4"}}
+                """)).andExpect(status().isOk()).andExpect(jsonPath("$.game.activeColor").value("BLACK"));
+        mvc.perform(post(path, id).contentType(MediaType.APPLICATION_JSON).content("""
+                {"type":"move","revision":1,"move":{"from":"e7","to":"e5"}}
+                """)).andExpect(status().isOk()).andExpect(jsonPath("$.game.activeColor").value("WHITE"));
+        mvc.perform(get(path, id)).andExpect(status().isOk()).andExpect(jsonPath("$.game.moveCount").value(2));
+        mvc.perform(get(path + "/positions/{ply}", id, 1))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.activeColor").value("BLACK"));
+    }
+
     private Action move(long revision, String from, String to) {
         return new Action("move", revision, new MoveRequest(from, to, null));
     }

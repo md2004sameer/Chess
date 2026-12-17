@@ -38,6 +38,58 @@ test("Stockfish hints, real reply, separate resume and takeback", async ({ page 
   await expect(page.locator("#undo")).toBeDisabled();
 });
 
+test("a quick Stockfish reply pauses after the player's piece lands and glides into place", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await start(page, "WHITE", "1");
+  await page.evaluate(() => {
+    window.slides = [];
+    const animate = Element.prototype.animate;
+    Element.prototype.animate = function (frames, options) {
+      const animation = animate.call(this, frames, options);
+      if (this.matches(".piece-animation")) {
+        const slide = { start: performance.now(), duration: options.duration };
+        window.slides.push(slide);
+        animation.finished.then(() => { slide.end = performance.now(); });
+      }
+      return animation;
+    };
+  });
+  await square(page, "e2").click();
+  await square(page, "e4").click();
+  await expect(page.locator(".move-cell")).toHaveCount(2, { timeout: 10000 });
+  const [player, engine] = await page.evaluate(() => window.slides);
+  expect(engine.start - player.end).toBeGreaterThanOrEqual(1150);
+  for (const slide of [player, engine]) {
+    expect(slide.duration).toBeGreaterThanOrEqual(300);
+    expect(slide.duration).toBeLessThanOrEqual(480);
+  }
+});
+
+test("takeback cancels a ready reply during the pause", async ({ page }) => {
+  await page.addInitScript(() => {
+    window.Worker = class extends Worker {
+      constructor(...args) {
+        super(...args);
+        this.addEventListener("message", event => {
+          if (event.data.startsWith("bestmove ")) window.replyReady = true;
+        });
+      }
+    };
+  });
+  await start(page, "WHITE", "1");
+  await square(page, "d2").click();
+  await square(page, "d4").click();
+  await page.waitForFunction(() => window.replyReady);
+  await expect(page.locator("#turn-pill")).toContainText("thinking");
+  await page.locator("#undo").click();
+  await expect(page.locator(".move-cell")).toHaveCount(0);
+  await square(page, "e2").click();
+  await square(page, "e4").click();
+  await expect(page.locator(".move-cell")).toHaveCount(2, { timeout: 10000 });
+  await expect(page.locator(".move-cell").first()).toHaveText("e4");
+  await expect(page.locator("#turn-pill")).toHaveText("Your move");
+});
+
 test("Stockfish opens as White, timed game, PGN and rematch on mobile", async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 740 });
   await start(page, "BLACK", "3", "5");

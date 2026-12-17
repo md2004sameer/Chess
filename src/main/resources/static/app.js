@@ -1,4 +1,5 @@
-import { pieceIcon } from "./board-ui.js";
+import { setupDrag } from "./drag.js";
+import { pieceIcon, setupAppearance } from "./board-ui.js";
 import { exportGame, setupSound } from "./game-tools.js";
 import { Stockfish, levels } from "./stockfish.js";
 import { COMPUTER_GAME_KEY, connectRoom, LAST_ROOM_KEY, LOCAL_GAME_KEY, rememberGame, normalizeRoomId, randomRoomId, newInviteId, roomCode, roomUrl } from "./room.js";
@@ -36,6 +37,7 @@ const elements = {
   result: $("#game-result")
 };
 const playSound = setupSound($("#sound"));
+setupAppearance();
 const players = [
   { color: "WHITE", strip: $("#white-strip"), indicator: $("#white-state"), name: $("#white-name") },
   { color: "BLACK", strip: $("#black-strip"), indicator: $("#black-state"), name: $("#black-name") }
@@ -45,7 +47,7 @@ const state = {
   game: null, moves: [], legal: [],
   names: { WHITE: "", BLACK: "" },
   busy: false, error: false, flipped: false,
-  selected: null, focus: null, destination: null, premove: null,
+  selected: null, drop: null, focus: null, destination: null, premove: null,
   reviewPly: null, reviewFrame: null,
   historyKey: "", resultShown: null,
   generation: 0, cancelAnimation: null, feedbackTimer: null
@@ -210,6 +212,8 @@ function renderStatus() {
 }
 
 function renderBoard() {
+  resetDrag();
+  if (!state.busy) state.drop = null;
   const position = viewPosition();
   elements.board.setAttribute("aria-busy", String(state.busy || (!position && !state.error && room?.connection !== "unavailable")));
   if (!position) {
@@ -265,6 +269,15 @@ function renderBoard() {
     }
   }
   elements.board.replaceChildren(board);
+  // Keep a dropped piece under the release point while the server confirms it.
+  if (state.drop && state.game === state.drop.game && state.reviewPly === null) {
+    const { from, to } = state.drop;
+    const source = boardSquare(from);
+    const placed = source.querySelector(".chess-piece").cloneNode(true);
+    placed.classList.add("placed-piece");
+    source.classList.add("drag-source");
+    boardSquare(to).append(placed);
+  }
   if (boardFocused) boardSquare(state.focus || orientationStart)?.focus({ preventScroll: true });
 }
 
@@ -532,9 +545,13 @@ async function animateConfirmedMove(move, previousGame, nextGame, generation) {
   const motions = [move, ...(rookMove ? [rookMove] : [])];
   const movingOrigins = new Set(motions.map((motion) => motion.from));
   const captures = capturedSquares(previousGame, nextGame, move, rookMove);
-  const duration = 220;
+  const dropped = state.drop?.from === move.from && state.drop.to === move.to;
+  const paced = computer && !computer.timePressure;
+  const distance = Math.hypot(fileOf(move.to) - fileOf(move.from), move.to[1] - move.from[1]);
+  const duration = paced ? Math.min(480, 265 + 38 * distance) : 205;
 
   for (const motion of motions) {
+    if (dropped && motion === move) continue;
     const sourceSquare = elements.board.querySelector(`[data-square="${motion.from}"]`);
     const targetSquare = elements.board.querySelector(`[data-square="${motion.to}"]`);
     const sourcePiece = sourceSquare?.querySelector(".chess-piece");
@@ -570,12 +587,16 @@ async function animateConfirmedMove(move, previousGame, nextGame, generation) {
     cleanup.push(() => { sourcePiece.style.visibility = oldVisibility; });
 
     if (typeof animatedPiece.animate === "function") {
-      animations.push(animatedPiece.animate([
-        { transform: `translate3d(${startX}px, ${startY}px, 0)` },
-        { transform: `translate3d(${endX}px, ${endY}px, 0)` }
-      ], {
+      const frames = [{ transform: `translate3d(${startX}px, ${startY}px, 0)` }];
+      if (paced) {
+        const midX = (startX + endX) / 2;
+        const midY = (startY + endY) / 2 - height * .045;
+        frames.push({ transform: `translate3d(${midX}px, ${midY}px, 0) scale(1.055)` });
+      }
+      frames.push({ transform: `translate3d(${endX}px, ${endY}px, 0)` });
+      animations.push(animatedPiece.animate(frames, {
         duration,
-        easing: "cubic-bezier(0.22, 0.72, 0.24, 1)",
+        easing: paced ? "cubic-bezier(.34, .06, .3, 1)" : "cubic-bezier(0.2, 0.65, 0.25, 1)",
         fill: "forwards"
       }));
     } else {
@@ -590,8 +611,11 @@ async function animateConfirmedMove(move, previousGame, nextGame, generation) {
       ?.querySelector(".chess-piece");
     if (!capturedPiece) continue;
     if (typeof capturedPiece.animate === "function") {
-      animations.push(capturedPiece.animate([{ opacity: 1 }, { opacity: 0 }], {
-        duration: reducedMotion ? 55 : 130,
+      animations.push(capturedPiece.animate(reducedMotion ? [{ opacity: 1 }, { opacity: 0 }] : [
+        { opacity: 1, transform: "scale(1)" }, { opacity: 0, transform: "scale(.68) translateY(8%)" }
+      ], {
+        delay: dropped || reducedMotion ? 0 : paced ? duration * .56 : 54,
+        duration: reducedMotion ? 50 : 122,
         easing: "ease-out",
         fill: "forwards"
       }));
@@ -657,6 +681,7 @@ function renderResult() {
   if (state.resultShown !== state.game.gameId) {
     state.resultShown = state.game.gameId;
     if (elements.promotion.open) elements.promotion.close();
+    $("#appearance").close();
     elements.more.close();
     elements.moves.close();
     if ($("#confirm-dialog").open) $("#confirm-dialog").close("cancel");
@@ -684,7 +709,7 @@ function confirmAction(title, description, label) {
 function announceMove(previous, game) {
   const notation = game.sanHistory?.at(-1);
   if (!notation) return;
-  playSound(["CHECK", "CHECKMATE"].includes(game.status), notation.includes("x"));
+  playSound(game.status, notation.includes("x"));
   let message = colorName(previous.activeColor) + " played " + notation + ".";
   if (game.capturedPieces?.length > (previous.capturedPieces?.length || 0)) {
     const piece = game.capturedPieces.at(-1);
@@ -724,6 +749,14 @@ async function applyGame(game, moves, legal, announce = false) {
   if (advanced && announce) announceMove(previous, game);
   if (!sameGame || terminal()) cancelPremove();
   render();
+  const last = moves.at(-1);
+  if (advanced && last?.promotion && state.reviewPly === null && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    boardSquare(last.to)?.querySelector(".chess-piece")?.animate?.([
+      { transform: "scale(.76)", opacity: .65 },
+      { transform: "scale(1.08)", offset: .62 },
+      { transform: "scale(1)", opacity: 1 }
+    ], { duration: 225, easing: "ease-out" });
+  }
   return true;
 }
 
@@ -802,7 +835,15 @@ function renderComputer() {
     : searching && state.game?.activeColor === color ? "Finding a hint…" : ""));
 }
 
-async function askStockfish(forHint = false) {
+function replyTime(playerTime, remaining) {
+  // Mirror the player's tempo within a comfortable range, even after a long interruption.
+  const pace = state.legal.length === 1 ? 800 : Math.max(1200, Math.min(playerTime, 2300));
+  const target = pace + Math.random() * 350;
+  // Ease out the extra wait as the engine approaches the last 20 seconds.
+  return Math.min(target, Math.max(0, (remaining - 20000) / 15));
+}
+
+async function askStockfish(forHint = false, minimumTime = 0) {
   const game = state.game;
   if (!game || terminal() || state.busy || computer.searching) return;
   if (forHint !== (game.activeColor === computer.color)) return;
@@ -810,7 +851,7 @@ async function askStockfish(forHint = false) {
   computer.failure = "";
   renderComputer();
   try {
-    const move = await computer.engine.search(state.moves, state.legal, forHint ? 5 : computer.level);
+    const move = await computer.engine.search(state.moves, state.legal, forHint ? 5 : computer.level, minimumTime);
     if (!move || game !== state.game || state.busy) return;
     if (forHint) {
       if (canMove()) computer.hint = move;
@@ -828,6 +869,8 @@ async function askStockfish(forHint = false) {
 
 async function updateComputer(type, move, settings) {
   if (state.busy) return;
+  const playerTime = type === "move" && state.game.activeColor === computer.color
+    ? performance.now() - computer.turnStarted : 1500;
   if (computer.searching || settings) computer.engine.stop();
   clearTimeout(computer.deadline);
   if (settings) computer.newSettings = settings;
@@ -859,13 +902,16 @@ async function updateComputer(type, move, settings) {
     state.names[otherColor(color)] = "Stockfish · " + levels[level - 1].name;
     updateClocks(clock, game.activeColor);
     const received = performance.now();
+    const budget = clock?.startedAt ? clock[game.activeColor.toLowerCase()] : Infinity;
+    computer.timePressure = budget <= 20000;
     await applyGame(game, moves, legal, true);
+    const remaining = budget - (performance.now() - received);
     if (clock?.startedAt) {
-      const remaining = clock[game.activeColor.toLowerCase()];
-      computer.deadline = setTimeout(() => void updateComputer(), remaining + 50 - (performance.now() - received));
+      computer.deadline = setTimeout(() => void updateComputer(), remaining + 50);
     }
     if (terminal()) computer.engine.stop();
-    else if (game.activeColor !== color) void askStockfish();
+    else if (game.activeColor !== color) void askStockfish(false, replyTime(playerTime, remaining));
+    else computer.turnStarted = performance.now();
   } catch (error) {
     state.busy = false;
     state.error = true;
@@ -1136,7 +1182,7 @@ function handleBoardKey(event) {
   elements.board.children[row * 8 + col]?.focus();
 }
 
-function activateSquare(square) {
+function activateSquare(square, dragged = false) {
   const premoving = canPremove();
   if (!premoving && !canMove()) {
     if (!state.busy) showFeedback(state.reviewPly !== null ? "Exit review to return to the game."
@@ -1152,7 +1198,7 @@ function activateSquare(square) {
     render();
     return;
   }
-  if (piece?.color === color) {
+  if (!dragged && piece?.color === color) {
     if (computer) computer.hint = null;
     state.selected = square;
     state.destination = null;
@@ -1178,6 +1224,7 @@ function activateSquare(square) {
       showFeedback();
       render();
     } else if (!premoving && canMove()) {
+      if (dragged) state.drop = { from, to, game: state.game };
       sendMove("move", move);
     }
   };
@@ -1293,6 +1340,14 @@ $("#name-form").addEventListener("submit", (event) => {
   }
 });
 
+const resetDrag = setupDrag(elements.board, from => {
+  if (state.selected !== from) activateSquare(from);
+  return boardSquare(from);
+}, to => activateSquare(to, true), () => {
+  clearSelection();
+  render();
+});
+
 elements.board.addEventListener("click", (event) => {
   const square = event.target.closest(".square");
   if (square) activateSquare(square.dataset.square);
@@ -1336,7 +1391,7 @@ elements.more.addEventListener("close", () => {
   text($("#name-feedback"), "");
   text($("#rejoin-feedback"), "");
 });
-for (const dialog of [elements.more, elements.moves, elements.invite]) {
+for (const dialog of [elements.more, elements.moves, elements.invite, $("#appearance")]) {
   dialog.addEventListener("click", event => {
     if (event.target !== dialog) return;
     const rect = dialog.getBoundingClientRect();

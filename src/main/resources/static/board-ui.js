@@ -1,12 +1,42 @@
+import "./piece-art.js";
+
+const preferencesKey = "square-one.appearance";
+const pieceSets = ["signature", "classic", "wooden", "glass", "minimal"];
+const boards = ["forest", "walnut", "ocean", "midnight", "sandstone"];
+let pieceSet = "signature";
+
+function setAppearance(pieces, board) {
+  pieceSet = pieceSets.includes(pieces) ? pieces : "signature";
+  document.documentElement.dataset.board = boards.includes(board) ? board : "forest";
+  for (const svg of document.querySelectorAll(".piece")) applySet(svg, pieceSet);
+}
+
+function restoreAppearance() {
+  let saved;
+  try { saved = JSON.parse(localStorage.getItem(preferencesKey)); } catch {}
+  setAppearance(saved?.pieces, saved?.board);
+}
+restoreAppearance();
+window.addEventListener("pageshow", event => {
+  if (event.persisted) restoreAppearance();
+});
+
 const svgNS = "http://www.w3.org/2000/svg";
 
-export function pieceIcon(type, color) {
+function applySet(svg, set) {
+  const file = { signature: "signature.svg#", classic: "classic.svg#", minimal: "pieces.svg#" }[set] || "#sculpted-";
+  svg.dataset.set = set;
+  svg.firstElementChild.setAttribute("href", file + svg.dataset.type);
+}
+
+export function pieceIcon(type, color, set = pieceSet) {
   const svg = document.createElementNS(svgNS, "svg");
   svg.classList.add("piece", color === "WHITE" ? "white-piece" : "black-piece");
   svg.setAttribute("aria-hidden", "true");
   const use = document.createElementNS(svgNS, "use");
-  use.setAttribute("href", "pieces.svg#" + type);
+  svg.dataset.type = type;
   svg.append(use);
+  applySet(svg, set);
   return svg;
 }
 
@@ -24,3 +54,45 @@ toggle.addEventListener("click", () => {
   syncTheme();
 });
 syncTheme();
+
+export function setupAppearance() {
+  const dialog = document.querySelector("#appearance");
+  const form = dialog.querySelector("form");
+  const { pieces, board } = form.elements;
+  const preview = dialog.querySelector(".appearance-preview");
+  const open = document.querySelector("#open-appearance");
+
+  function updatePreview() {
+    preview.dataset.board = board.value;
+    preview.replaceChildren();
+    for (const color of ["BLACK", "WHITE"]) {
+      for (const [i, type] of ["ROOK", "KNIGHT", "BISHOP", "QUEEN", "KING", "PAWN"].entries()) {
+        const tile = document.createElement("span");
+        tile.className = "sample-tile " + ((i % 2 === 0) === (color === "BLACK") ? "light" : "dark");
+        tile.append(pieceIcon(type, color, pieces.value));
+        preview.append(tile);
+      }
+    }
+  }
+
+  open.addEventListener("click", () => {
+    pieces.value = pieceSet;
+    board.value = document.documentElement.dataset.board;
+    updatePreview();
+    dialog.showModal();
+  });
+  form.addEventListener("change", updatePreview);
+  dialog.querySelector(".result-dismiss").addEventListener("click", () => dialog.close());
+  dialog.querySelector("#reset-appearance").addEventListener("click", () => {
+    pieces.value = "signature";
+    board.value = "forest";
+    updatePreview();
+  });
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    setAppearance(pieces.value, board.value);
+    try { localStorage.setItem(preferencesKey, JSON.stringify({ pieces: pieceSet, board: board.value })); } catch {}
+    dialog.close();
+    document.querySelector("#more-dialog").close();
+  });
+}

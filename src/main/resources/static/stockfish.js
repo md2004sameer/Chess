@@ -21,8 +21,9 @@ export class Stockfish {
     this.#pending?.(null);
   }
 
-  search(moves, legal, level) {
+  search(moves, legal, level, minimumTime = 0) {
     if (this.#pending) this.stop();
+    const playAt = performance.now() + minimumTime;
     const fresh = !this.#worker;
     const worker = this.#worker ||= new Worker(new URL("./vendor/stockfish/stockfish-19-lite-single.js", import.meta.url));
     const { skill, depth, ms } = levels[level - 1];
@@ -41,7 +42,7 @@ export class Stockfish {
         this.stop();
         reject(new Error("Stockfish failed to return a legal move."));
       };
-      const timeout = setTimeout(fail, 30000);
+      let timeout = setTimeout(fail, 30000);
       this.#pending = finish;
       worker.onerror = fail;
       worker.onmessage = ({ data }) => {
@@ -55,8 +56,13 @@ export class Stockfish {
         } else if (data.startsWith("bestmove ")) {
           const best = data.split(" ")[1];
           const move = legal.find(candidate => uci(candidate) === best);
-          if (move) finish(move);
-          else fail();
+          if (!move) return fail();
+          // Search time counts toward the pause. Keep the reply cancellable via stop().
+          const wait = playAt - performance.now();
+          if (wait <= 0) return finish(move);
+          clearTimeout(timeout);
+          worker.onmessage = null;
+          timeout = setTimeout(() => finish(move), wait);
         }
       };
       worker.postMessage(fresh ? "uci" : "isready");

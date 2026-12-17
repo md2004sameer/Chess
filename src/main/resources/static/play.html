@@ -63,7 +63,7 @@
         </div>
 
         <div id="board" class="board" role="group" aria-label="Chess board" aria-describedby="board-help turn-pill" aria-busy="true"></div>
-        <p id="board-help" class="sr-only">Use the arrow keys to move between squares, and Enter to select a square. Press Escape to clear a selection or premove.</p>
+        <p id="board-help" class="sr-only">Drag a piece or select its start and destination. Use the arrow keys to move between squares, and Enter to select a square. Press Escape to clear a selection or premove.</p>
 
         <div id="white-strip" class="player-strip player-bottom">
           <span class="player-avatar white-token" aria-hidden="true"></span>
@@ -147,6 +147,7 @@
     </form>
     <h2 id="more-title">Game options</h2>
     <div class="options">
+      <button id="open-appearance" type="button" aria-haspopup="dialog">Appearance</button>
       <button id="sound" type="button" aria-pressed="true">Sound on</button>
       <details id="name-panel" class="panel-details">
         <summary id="name-title">Player names</summary>
@@ -168,6 +169,34 @@
       <button id="resign" type="button" hidden>Resign</button>
       <p id="engine-info" hidden>Stockfish 19 Lite · <a href="vendor/stockfish/Copying.txt" target="_blank" rel="noopener">GPLv3</a> · <a href="https://github.com/nmrugg/stockfish.js/tree/v19.0.2" target="_blank" rel="noopener">Source code</a></p>
     </div>
+  </dialog>
+
+  <dialog id="appearance" aria-labelledby="appearance-title">
+    <form>
+      <button type="button" class="icon-button result-dismiss" aria-label="Close appearance">×</button>
+      <h2 id="appearance-title">Appearance</h2>
+      <div class="appearance-preview" aria-hidden="true"></div>
+      <label for="pieces">Pieces</label>
+      <select id="pieces" name="pieces" autofocus>
+        <option value="signature">Signature</option>
+        <option value="classic">Classic</option>
+        <option value="wooden">Wooden</option>
+        <option value="glass">Glass</option>
+        <option value="minimal">Minimal</option>
+      </select>
+      <label for="board-theme">Board</label>
+      <select id="board-theme" name="board">
+        <option value="forest">Forest Green</option>
+        <option value="walnut">Walnut Wood</option>
+        <option value="ocean">Ocean Blue</option>
+        <option value="midnight">Midnight</option>
+        <option value="sandstone">Sandstone</option>
+      </select>
+      <div class="dialog-actions">
+        <button type="button" id="reset-appearance" class="text-button">Reset</button>
+        <button class="button button-primary" type="submit">Apply</button>
+      </div>
+    </form>
   </dialog>
 
   <dialog id="invite-dialog" class="game-dialog" aria-labelledby="invite-title">
