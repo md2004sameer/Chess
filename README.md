@@ -270,7 +270,7 @@ The board includes legal destinations, captured pieces, an active-player indicat
 
 Drag pieces with a mouse or touch, tap two squares, or use the arrow keys and Enter. Escape cancels a drag, selection or premove. The board respects reduced motion preferences. Open **Moves** to review a position. Under **More**, toggle sound for moves, captures, check and checkmate, edit player names or export PGN.
 
-**More → Appearance** previews both sides before you apply a combination. Choose Signature, Classic, Wooden, Glass or Minimal pieces and a Forest Green, Walnut Wood, Ocean Blue, Midnight or Sandstone board. Choose Slow, Normal, Fast or Off for move animations. Reduced motion takes priority. Reset and apply to return to Signature on Forest Green with normal speed. These settings stay in your browser and also update the home preview.
+**More → Appearance** previews both sides before you apply a combination. All pieces use the Signature design. Choose Standard, Ivory & Walnut, Frost & Navy, Rose & Plum or Bold. Each finish works with Forest Green, Walnut Wood, Ocean Blue, Midnight or Sandstone boards. Choose Slow, Normal, Fast or Off for move animations. Reduced motion takes priority. Reset and apply to return to Standard Signature pieces on Forest Green with normal speed. These settings stay in your browser and also update the home preview.
 
 Online rooms use `/ws/chess` on the same host as the page. The server validates the seat, turn, and position before applying a move, saves the result to PostgreSQL or the configured directory, then sends the updated board, legal moves, and history to both players. Both players must agree to an online rematch. It swaps colors and creates new private seat links.
 

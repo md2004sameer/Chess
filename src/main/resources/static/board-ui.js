@@ -1,7 +1,5 @@
-import "./piece-art.js";
-
 const preferencesKey = "square-one.appearance";
-const pieceSets = ["signature", "classic", "wooden", "glass", "minimal"];
+const finishes = ["signature", "ivory", "frost", "rose", "bold"];
 const boards = ["forest", "walnut", "ocean", "midnight", "sandstone"];
 let pieceSet = "signature";
 const speeds = { off: 0, fast: .65, normal: 1, slow: 1.45 };
@@ -12,9 +10,9 @@ export function animationScale() {
 
 function setAppearance(pieces, board, speed) {
   document.documentElement.dataset.speed = Object.hasOwn(speeds, speed) ? speed : "normal";
-  pieceSet = pieceSets.includes(pieces) ? pieces : "signature";
+  pieceSet = finishes.includes(pieces) ? pieces : "signature";
   document.documentElement.dataset.board = boards.includes(board) ? board : "forest";
-  for (const svg of document.querySelectorAll(".piece")) applySet(svg, pieceSet);
+  for (const svg of document.querySelectorAll(".piece")) svg.dataset.set = pieceSet;
 }
 
 function restoreAppearance() {
@@ -29,20 +27,15 @@ window.addEventListener("pageshow", event => {
 
 const svgNS = "http://www.w3.org/2000/svg";
 
-function applySet(svg, set) {
-  const file = { signature: "signature.svg#", classic: "classic.svg#", minimal: "pieces.svg#" }[set] || "#sculpted-";
-  svg.dataset.set = set;
-  svg.firstElementChild.setAttribute("href", file + svg.dataset.type);
-}
-
-export function pieceIcon(type, color, set = pieceSet) {
+export function pieceIcon(type, color) {
   const svg = document.createElementNS(svgNS, "svg");
   svg.classList.add("piece", color === "WHITE" ? "white-piece" : "black-piece");
   svg.setAttribute("aria-hidden", "true");
   const use = document.createElementNS(svgNS, "use");
   svg.dataset.type = type;
+  svg.dataset.set = pieceSet;
+  use.setAttribute("href", "signature.svg#" + type);
   svg.append(use);
-  applySet(svg, set);
   return svg;
 }
 
@@ -68,17 +61,18 @@ export function setupAppearance() {
   const preview = dialog.querySelector(".appearance-preview");
   const open = document.querySelector("#open-appearance");
 
+  for (const color of ["BLACK", "WHITE"]) {
+    for (const [i, type] of ["ROOK", "KNIGHT", "BISHOP", "QUEEN", "KING", "PAWN"].entries()) {
+      const tile = document.createElement("span");
+      tile.className = "sample-tile " + ((i % 2 === 0) === (color === "BLACK") ? "light" : "dark");
+      tile.append(pieceIcon(type, color));
+      preview.append(tile);
+    }
+  }
+
   function updatePreview() {
     preview.dataset.board = board.value;
-    preview.replaceChildren();
-    for (const color of ["BLACK", "WHITE"]) {
-      for (const [i, type] of ["ROOK", "KNIGHT", "BISHOP", "QUEEN", "KING", "PAWN"].entries()) {
-        const tile = document.createElement("span");
-        tile.className = "sample-tile " + ((i % 2 === 0) === (color === "BLACK") ? "light" : "dark");
-        tile.append(pieceIcon(type, color, pieces.value));
-        preview.append(tile);
-      }
-    }
+    for (const svg of preview.querySelectorAll(".piece")) svg.dataset.set = pieces.value;
   }
 
   open.addEventListener("click", () => {

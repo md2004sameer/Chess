@@ -27,33 +27,63 @@ test("piece and board themes preview independently, persist and reset", async ({
   await page.goto("/play.html");
   await expect(page.locator('#board [data-set="signature"]')).toHaveCount(32);
   await appearance(page);
-  await expect(page.locator("#pieces option")).toHaveCount(5);
+  await expect(page.locator("#pieces option")).toHaveText([
+    "Standard", "Ivory & Walnut", "Frost & Navy", "Rose & Plum", "Bold"
+  ]);
+  const preview = page.locator(".appearance-preview .piece");
+  const palette = () => preview.evaluateAll(icons => icons.map(icon => {
+    const { fill, stroke, strokeWidth } = getComputedStyle(icon);
+    return [fill, stroke, strokeWidth].join("/");
+  }).join(","));
+  const finishes = new Set([await palette()]);
   await expect(page.locator("#board-theme option")).toHaveCount(5);
-  for (const [set, board] of [["wooden","walnut"], ["classic","sandstone"], ["minimal","ocean"], ["glass","midnight"]]) {
+  for (const [set, board] of [["ivory","walnut"], ["rose","sandstone"], ["bold","ocean"], ["frost","midnight"]]) {
     await page.selectOption("#pieces", set);
     await page.selectOption("#board-theme", board);
     await expect(page.locator('.appearance-preview [data-set="' + set + '"]')).toHaveCount(12);
     await expect(page.locator(".appearance-preview")).toHaveAttribute("data-board", board);
+    expect(await preview.evaluateAll(icons => icons.every(icon =>
+      icon.querySelector("use").getAttribute("href") === "signature.svg#" + icon.dataset.type
+    ))).toBe(true);
+    finishes.add(await palette());
     await expect(page.locator("#board [data-set=signature]")).toHaveCount(32);
   }
+  expect(finishes.size).toBe(5);
   await page.locator("#appearance [type=submit]").click();
   await expect(page.locator("#more-dialog")).toBeHidden();
   await page.reload();
   await expect(page.locator("html")).toHaveAttribute("data-board", "midnight");
-  await expect(page.locator('#board [data-set="glass"]')).toHaveCount(32);
+  await expect(page.locator('#board [data-set="frost"]')).toHaveCount(32);
   await appearance(page);
   await page.locator("#reset-appearance").click();
   await page.keyboard.press("Escape");
   await expect(page.locator("html")).toHaveAttribute("data-board", "midnight");
   await page.keyboard.press("Escape");
   await page.locator("#home-link").click();
-  await expect(page.locator("#preview [data-set=glass]")).toHaveCount(32);
+  await expect(page.locator("#preview [data-set=frost]")).toHaveCount(32);
   await page.locator("#play-local").click();
   await appearance(page);
   await page.locator("#reset-appearance").click();
   await page.locator("#appearance [type=submit]").click();
   await expect(page.locator("html")).toHaveAttribute("data-board", "forest");
   await expect(page.locator("#board [data-set=signature]")).toHaveCount(32);
+});
+
+test("retired piece designs fall back to Standard and preserve the board and speed", async ({ page }) => {
+  await page.goto("/");
+  for (const pieces of ["classic", "wooden", "glass", "minimal"]) {
+    await page.evaluate(pieces => localStorage.setItem("square-one.appearance",
+      JSON.stringify({ pieces, board: "ocean", speed: "slow" })), pieces);
+    await page.reload();
+    await expect(page.locator("#preview [data-set=signature] use[href^='signature.svg#']")).toHaveCount(32);
+    await expect(page.locator("html")).toHaveAttribute("data-board", "ocean");
+    await expect(page.locator("html")).toHaveAttribute("data-speed", "slow");
+  }
+  await page.locator("#play-local").click();
+  await appearance(page);
+  await expect(page.locator("#pieces")).toHaveValue("signature");
+  await expect(page.locator("#animation-speed")).toHaveValue("slow");
+  await expect(page.locator("#board-theme")).toHaveValue("ocean");
 });
 
 test("drag, cancel, illegal drop and captures respect board orientation", async ({ page }) => {
@@ -147,14 +177,14 @@ test("multiplayer drag supports premoves and keeps appearance private", async ({
     await expect(page.locator("#turn-pill")).toHaveText("Your move");
     await expect(guest.locator("#turn-pill")).toHaveText("Opponent to move");
     await appearance(guest);
-    await guest.selectOption("#pieces", "wooden");
+    await guest.selectOption("#pieces", "ivory");
     await guest.locator("#appearance [type=submit]").click();
     await drag(guest, "e7", "e5");
     await expect(guest.locator(".premove-square")).toHaveCount(2);
     await drag(page, "e2", "e4");
     await expect(page.locator(".move-cell")).toHaveCount(2);
     await expect(guest.locator(".move-cell")).toHaveCount(2);
-    await expect(square(guest, "e5").locator(".piece")).toHaveAttribute("data-set", "wooden");
+    await expect(square(guest, "e5").locator(".piece")).toHaveAttribute("data-set", "ivory");
     await expect(square(page, "e5").locator(".piece")).toHaveAttribute("data-set", "signature");
   } finally {
     await guest.close();
