@@ -31,9 +31,19 @@ public final class GameController {
         return ResponseEntity.created(URI.create("/api/games/" + game.gameId())).body(game);
     }
 
+    @GetMapping("/recent")
+    RecentGame recent() {
+        return gameService.recent();
+    }
+
     @GetMapping("/{gameId}")
     public GameDto getGame(@PathVariable("gameId") UUID gameId) {
         return gameService.getGame(gameId);
+    }
+
+    @GetMapping("/{gameId}/snapshot")
+    public GameService.Snapshot snapshot(@PathVariable("gameId") UUID gameId) {
+        return gameService.snapshot(gameId);
     }
 
     @GetMapping("/{gameId}/legal-moves")

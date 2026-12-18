@@ -1,3 +1,4 @@
+import { setupAccount } from "./account.js";
 import { pieceIcon } from "./board-ui.js";
 import { levels } from "./stockfish.js";
 import { COMPUTER_GAME_KEY, LAST_ROOM_KEY, LOCAL_GAME_KEY, formatRoomInput, newInviteId, normalizeRoomId, parseRoomLink, roomCode, roomUrl } from "./room.js";
@@ -58,20 +59,31 @@ function resumeLink(anchor, key) {
   anchor.hidden = false;
 }
 
+function refreshLinks() {
+  $("#play-local").href = "play.html";
+  try {
+    resumeLink($("#resume-room"), LAST_ROOM_KEY);
+    resumeLink($("#resume-local"), LOCAL_GAME_KEY);
+    resumeLink($("#resume-computer"), COMPUTER_GAME_KEY);
+  } catch { /* Browsing without session storage still allows a new invite. */ }
+}
+
+setupAccount(refreshLinks);
+
 function restoreLanding() {
   loading.hidden = true;
   form.removeAttribute("aria-busy");
   $("#join").disabled = false;
   $("#create-room").disabled = $("#play-computer").disabled = false;
   checkInput();
-  try {
-    resumeLink($("#resume-room"), LAST_ROOM_KEY);
-    resumeLink($("#resume-local"), LOCAL_GAME_KEY);
-    resumeLink($("#resume-computer"), COMPUTER_GAME_KEY);
-  } catch { /* Browsing without session storage still allows a new invite. */ }
+  refreshLinks();
   if (location.hash === "#room-input") {
     history.replaceState(null, "", location.pathname);
     openJoin();
+  } else if (location.hash === "#computer-expired") {
+    history.replaceState(null, "", location.pathname);
+    openSetup(true);
+    $("#setup-help").textContent = "Your previous game expired. Choose settings for a new game.";
   } else if (["#create", "#computer"].includes(location.hash)) {
     const computer = location.hash === "#computer";
     history.replaceState(null, "", location.pathname);

@@ -70,3 +70,11 @@
   .choice-row span { flex-direction: column; }
   #join { padding-inline: 8px; }
 }
+
+#account { display: block; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+#account:hover, #account:focus-visible { color: var(--accent); }
+#account-title { overflow-wrap: anywhere; }
+#account-form label { display: block; margin: 16px 0 6px; font-size: 14px; font-weight: 650; }
+#account-dialog .button { margin-top: 20px; width: 100%; }
+#account-switch { display: block; margin: 6px auto -8px; }
+#account-hint { font-size: 13px; }

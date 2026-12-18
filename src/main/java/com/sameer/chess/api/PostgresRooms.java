@@ -38,6 +38,10 @@ final class PostgresRooms implements AutoCloseable {
         }
     }
 
+    java.sql.Connection connection() throws SQLException {
+        return pool.getConnection();
+    }
+
     String read(UUID id) throws IOException {
         try (var connection = pool.getConnection();
              var statement = connection.prepareStatement("SELECT snapshot FROM chess_rooms WHERE id = ?")) {

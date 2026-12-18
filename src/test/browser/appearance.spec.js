@@ -67,6 +67,7 @@ test("drag, cancel, illegal drop and captures respect board orientation", async 
   await expect(page.locator(".drag-piece, .selected, .move-cell")).toHaveCount(0);
   await drag(page, "e2", "e5");
   await expect(page.locator("#feedback")).toContainText("not legal");
+  await expect(square(page, "e5")).toHaveClass(/illegal-target/);
   await expect(page.locator(".move-cell")).toHaveCount(0);
   await drag(page, "e2", "e4");
   await expect(page.locator("#turn-pill")).toHaveText("Black to move");
@@ -109,6 +110,7 @@ test("drag promotion honors the selected piece and animates it", async ({ page }
   await expect(page.locator("#promotion-dialog [data-set=signature]")).toHaveCount(4);
   await page.getByRole("button", { name: "Knight", exact: true }).click();
   await expect(square(page, "b8")).toHaveAccessibleName(/White knight/);
+  await expect(page.locator("#white-strip .material")).toHaveText("+7");
   expect(await page.evaluate(() => window.promoted)).toBe(true);
 });
 

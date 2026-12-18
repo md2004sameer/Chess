@@ -11,6 +11,7 @@ Repository: https://github.com/md2004sameer/Chess
 - Threefold-repetition and fifty-move draw claims, plus automatic fivefold-repetition and seventy-five-move draws.
 - Insufficient-material detection for a defined subset of positions.
 - Move history in coordinate form and generated Standard Algebraic Notation (SAN).
+- Optional Spring Security accounts, instant guest play and private local and Stockfish boards.
 - A REST API for independent games, legal moves, draw claims, resignation, and move history.
 - Private online rooms with WebSocket updates, optional clocks, seat selection, QR invitations and private rejoin links.
 - A static browser UI with legal-destination hints, promotion choices, board flipping, game status, and move history.
@@ -24,7 +25,7 @@ Stockfish 19 Lite runs in a browser worker only during computer play. It chooses
 | Area | Technology |
 |---|---|
 | Language | Java 21 |
-| Backend | Spring Boot 4.1.1, Spring MVC, Spring WebSocket |
+| Backend | Spring Boot 4.1.3, Spring MVC, Spring Security, Spring WebSocket |
 | Build | Gradle Wrapper 9.8.1 |
 | Dependency management | Spring Dependency Management 1.1.7 |
 | Tests | JUnit Jupiter, Spring MVC test support, JUnit Platform |
@@ -69,6 +70,12 @@ Each `Game` owns its state and history. Its constructor copies the supplied stat
 
 Position repetition keys include the board placement, side to move, castling rights, and an en-passant target only when a legal en-passant capture is available. Three occurrences make a draw claim available; five occurrences trigger the implemented automatic draw rule. The fifty-move claim threshold is 100 half-moves without a pawn move or capture, while the automatic seventy-five-move threshold is 150 half-moves.
 
+## Guest play and accounts
+
+All three game modes work immediately as a guest. Use **Sign in** on the home page to create an account or return to one. Usernames are case-insensitive and accept 3–24 ASCII letters, digits or underscores. Passwords are 15–128 characters. The app stores salted PBKDF2-HMAC-SHA256 hashes with 600,000 iterations. There is no email or password recovery service.
+
+A guest board belongs to its browser session. Signing in preserves access to existing guest boards in that session. Boards created while signed in belong to that account and can be resumed on another device. The home page offers the most recently used local and computer board if still active. Both kinds of board expire on a server restart or after 24 hours idle. Signing out ends the current session, including its access to guest boards. Online rooms still use private seat tokens and rejoin links. The proposed display name is editable and does not prove account ownership.
+
 ## REST API
 
 The API is served by the same application as the frontend. All routes are relative to the application's origin.
@@ -77,6 +84,7 @@ The API is served by the same application as the frontend. All routes are relati
 |---|---|---|---|
 | `POST` | `/api/games` | No body required | `201 Created`; a new game snapshot and a `Location` header pointing to `/api/games/{gameId}`. |
 | `GET` | `/api/games/{gameId}` | UUID path parameter | `200 OK`; current game snapshot. |
+| `GET` | `/api/games/{gameId}/snapshot` | UUID path parameter | One consistent response containing the game, move history and legal moves. |
 | `GET` | `/api/games/{gameId}/legal-moves` | UUID path parameter | `200 OK`; array of all legal moves for the active side, or an empty array when the game is over. |
 | `POST` | `/api/games/{gameId}/moves` | Move request JSON | `200 OK`; updated game snapshot. |
 | `GET` | `/api/games/{gameId}/moves` | UUID path parameter | `200 OK`; accepted moves in coordinate form. |
@@ -189,28 +197,29 @@ This is an example of the response item shape, not the full opening legal-move l
 
 ### Calling the API
 
-Create a game:
+All clients, including guests, must keep the HttpOnly session cookie. Read the CSRF token from `GET /api/auth/session` and send it in `X-CSRF-TOKEN` on each POST. Fetch a new token after login, logout or expiry.
+
+| Method | Route | Behavior |
+|---|---|---|
+| GET | `/api/auth/session` | Returns the current username or null and a CSRF token. |
+| POST | `/api/auth/register` | Accepts JSON with `username` and `password`. Returns 201 on creation. |
+| POST | `/api/auth/login` | Accepts URL-encoded form fields `username` and `password`. Returns 204 on success. |
+| POST | `/api/auth/logout` | Ends the session and returns 204. |
+| GET | `/api/games/recent`, `/api/computer/recent` | Returns a signed-in player's latest board summary or an empty body. |
+
+This example starts a guest game and plays a move using curl and Python 3.
 
 ```bash
-curl -i -X POST http://localhost:8080/api/games -H "Accept: application/json"
+base=http://localhost:8080/api
+cookies=$(mktemp)
+token=$(curl -fsS -c "$cookies" "$base/auth/session" | python3 -c 'import json,sys; print(json.load(sys.stdin)["csrfToken"])')
+game=$(curl -fsS -b "$cookies" -H "X-CSRF-TOKEN: $token" -X POST "$base/games" | python3 -c 'import json,sys; print(json.load(sys.stdin)["gameId"])')
+curl -fsS -b "$cookies" -H "X-CSRF-TOKEN: $token" -H "Content-Type: application/json" \
+  -d '{"from":"e2","to":"e4"}' "$base/games/$game/moves"
+curl -fsS -b "$cookies" "$base/games/$game/legal-moves"
+curl -fsS -b "$cookies" "$base/games/$game/moves"
+rm -f "$cookies"
 ```
-
-Submit a move using the UUID returned in the creation response:
-
-```bash
-curl -X POST http://localhost:8080/api/games/7ad9d826-5b52-49d4-a25c-b3ff3b5f58b0/moves \
-  -H "Content-Type: application/json" \
-  -d '{"from":"e2","to":"e4"}'
-```
-
-Get legal moves or move history:
-
-```bash
-curl http://localhost:8080/api/games/7ad9d826-5b52-49d4-a25c-b3ff3b5f58b0/legal-moves
-curl http://localhost:8080/api/games/7ad9d826-5b52-49d4-a25c-b3ff3b5f58b0/moves
-```
-
-Replace the sample UUID with one returned by `POST /api/games`. The game exists only in the current server process.
 
 ### Errors and CORS
 
@@ -226,11 +235,13 @@ Expected API errors use this JSON shape:
 | HTTP status | Error code | Meaning |
 |---|---|---|
 | `400 Bad Request` | `INVALID_REQUEST` | Malformed JSON, invalid square or promotion value, missing move body, or malformed UUID path parameter. |
-| `404 Not Found` | `GAME_NOT_FOUND` | The UUID is valid but is not present in this process's game registry. |
+| `401 Unauthorized` | `INVALID_LOGIN`, `SIGN_IN_REQUIRED` | Credentials failed or an account is required. |
+| `403 Forbidden` | `CSRF_INVALID` | Refresh the session token before retrying. |
+| `404 Not Found` | `GAME_NOT_FOUND` | The board is missing, expired or belongs to another player. |
 | `422 Unprocessable Content` | `ILLEGAL_MOVE` | A well-formed move violates chess rules, or a draw is claimed when neither supported claim rule is available. |
 | `409 Conflict` | `GAME_FINISHED` | A move, draw claim, or resignation conflicts with a game that has already ended. |
 
-CORS is disabled unless allowed origins are configured. Set `CHESS_CORS_ALLOWED_ORIGINS` to one origin or a comma-separated list. The configuration allows `GET`, `POST`, and `OPTIONS`, the `Accept` and `Content-Type` headers, and exposes `Location`. Credentialed CORS requests are not enabled.
+CORS is disabled unless allowed origins are configured. Set `CHESS_CORS_ALLOWED_ORIGINS` to an exact trusted origin or a comma-separated list. These origins receive credentialed access, including `X-CSRF-TOKEN` and the exposed `Location` header. Use `credentials: "include"` from a separate same-site frontend. The session cookie uses SameSite=Lax.
 
 For example, to allow a frontend served from port 3000:
 
@@ -249,23 +260,25 @@ Open `http://localhost:8080/` after starting the Spring Boot application.
 - **Join a game** opens the invite dialog. Enter a short code, room ID or link. The Paste button uses the browser's clipboard permission.
 - **Share one device** opens a local board for two players. The landing page offers to resume unfinished local, computer and online games in the same tab while the server still has them. Save your own **Private rejoin link** to recover an online seat in another tab or browser. Share only the public invite with your opponent.
 
-Online games are untimed by default and pause moves when a player disconnects. For a timed room, choose 3, 5, 10 or 15 minutes per player with no increment. The server starts White's clock when both players connect. Time continues during disconnections and reloads. The first player to run out of time loses. A rematch resets both clocks to the original limit.
+Online games are untimed by default and pause moves when a player disconnects. For a timed room, choose 3, 5, 10 or 15 minutes per player with no increment. The server starts White's clock when both players connect. Time continues during disconnections and reloads. A flag fall normally loses the game. When the opponent has insufficient mating material, including a lone king, the result is `DRAW_TIMEOUT`. The material check also applies to computer games. A rematch resets both clocks to the original limit.
 
 QR codes are generated in the browser using the bundled [uqr](src/main/resources/static/vendor/uqr-LICENSE.txt) library. Only the public invitation URL goes into the code.
+
+The player with more material has a small lead indicator next to their captures. It counts pawns as 1, bishops and knights as 3, rooks as 5 and queens as 9. It follows the position on display, including promotions and game review.
 
 The board includes legal destinations, captured pieces, an active-player indicator, check highlights, promotion choices, board flipping, draw claims, resignation, and SAN move history in all modes.
 
 Drag pieces with a mouse or touch, tap two squares, or use the arrow keys and Enter. Escape cancels a drag, selection or premove. The board respects reduced motion preferences. Open **Moves** to review a position. Under **More**, toggle sound for moves, captures, check and checkmate, edit player names or export PGN.
 
-**More → Appearance** previews both sides before you apply a combination. Choose Signature, Classic, Wooden, Glass or Minimal pieces and a Forest Green, Walnut Wood, Ocean Blue, Midnight or Sandstone board. Reset and apply to return to Signature on Forest Green. These settings stay in your browser and also update the home preview.
+**More → Appearance** previews both sides before you apply a combination. Choose Signature, Classic, Wooden, Glass or Minimal pieces and a Forest Green, Walnut Wood, Ocean Blue, Midnight or Sandstone board. Choose Slow, Normal, Fast or Off for move animations. Reduced motion takes priority. Reset and apply to return to Signature on Forest Green with normal speed. These settings stay in your browser and also update the home preview.
 
 Online rooms use `/ws/chess` on the same host as the page. The server validates the seat, turn, and position before applying a move, saves the result to PostgreSQL or the configured directory, then sends the updated board, legal moves, and history to both players. Both players must agree to an online rematch. It swaps colors and creates new private seat links.
 
 ### Playing Stockfish
 
-Stockfish searches during a short pause that follows your pace. Forced replies come sooner, and the extra pause disappears when Stockfish has 20 seconds or less. Hints appear as soon as the search finishes.
+Stockfish searches during a short pause that follows your pace. Checks, captures, promotions and positions with many options can lengthen that pause. You can select your next piece while the reply lands. Forced replies come sooner, and the extra pause disappears when Stockfish has 20 seconds or less. Hints appear as soon as the search finishes.
 
-Untimed games include **Hint** to highlight a suggested move and **Take back** to return to your previous turn, including while the engine is thinking. Timed games allow 3, 5, 10 or 15 minutes per player without increment. The clock starts after White moves and runs even if you leave. The engine can only think while the board is open. A rematch swaps colors and keeps your settings. Use **More → New game & difficulty** to change them.
+Untimed games include **Hint** to highlight a suggested move and **Take back** to return to your previous turn, including while the engine is thinking. Timed games allow 3, 5, 10 or 15 minutes per player without increment. The clock starts after White moves and runs even if you leave. The engine can only think while the board is open. If the worker fails during its timed turn, the app requests a pause from the server. After a confirmed pause, use Retry. The clock resumes when the server accepts the engine reply. A rematch swaps colors and keeps your settings. Use **More → New game & difficulty** to change them.
 
 | Difficulty | Stockfish skill | Maximum depth | Search time target |
 |---|---:|---:|---:|
@@ -281,7 +294,7 @@ Computer games require a server connection. The tab stores a separate game ID fo
 
 - `POST /api/computer` creates a game with settings such as `{"color":"WHITE","level":2,"minutes":0}`.
 - `GET /api/computer/{id}` returns the board, legal moves, history, settings, clock and revision.
-- `POST /api/computer/{id}` accepts `{"type":"move","revision":0,"move":{"from":"e2","to":"e4"}}` or a revision with `draw`, `resign` or `undo`. A stale revision returns the latest snapshot without applying the action.
+- `POST /api/computer/{id}` accepts `{"type":"move","revision":0,"move":{"from":"e2","to":"e4"}}` or a revision with `draw`, `resign`, `undo` or `pause-engine`. Only a running computer turn can be paused. A stale revision returns the latest snapshot without applying the action.
 - `GET /api/computer/{id}/positions/{ply}` returns a review position.
 
 ## Run locally
@@ -351,13 +364,13 @@ The Dockerfile uses a Java 21 JDK image to build the JAR and a Java 21 JRE image
 
 Run one instance of the JAR or Docker image behind the host's TLS proxy. Forward HTTP and WebSocket upgrades to the same port, preserve the public host, and send the usual `X-Forwarded-Proto`, `X-Forwarded-For`, and `X-Forwarded-Port` headers. If deploying under a path such as `/chess`, set `SERVER_SERVLET_CONTEXT_PATH=/chess` and forward that path intact.
 
-For durable online games, run [001_rooms.sql](db/migrations/001_rooms.sql) once on the direct PostgreSQL connection. Give the application role SELECT, INSERT, UPDATE and DELETE on `chess_rooms`. Set `CHESS_JDBC_URL` to a pooled JDBC URL such as `jdbc:postgresql://HOST/neondb?sslmode=verify-full&sslfactory=org.postgresql.ssl.DefaultJavaSSLFactory`. Supply `CHESS_JDBC_USER` and `CHESS_JDBC_PASSWORD` through the hosting secret settings. The app checks the schema on startup.
+For PostgreSQL, apply [001_rooms.sql](db/migrations/001_rooms.sql) and [002_accounts.sql](db/migrations/002_accounts.sql) on the direct connection. Grant SELECT and INSERT on `chess_accounts` to the application role. Missing account storage leaves guest play available. Give the application role SELECT, INSERT, UPDATE and DELETE on `chess_rooms`. Set `CHESS_JDBC_URL` to a pooled JDBC URL such as `jdbc:postgresql://HOST/neondb?sslmode=verify-full&sslfactory=org.postgresql.ssl.DefaultJavaSSLFactory`. Supply `CHESS_JDBC_USER` and `CHESS_JDBC_PASSWORD` through the hosting secret settings. The app checks the room schema on startup.
 
-Without a database the default is `./data/rooms`. Set `CHESS_ROOM_DATA_DIR` to a writable directory on persistent storage. For Docker, mount the directory or volume where the container user `10001` can write. Open the public HTTPS page before creating an invite so its link uses the public address and the client connects over secure WebSockets.
+Without a database the default is `./data/rooms`. Account hashes are kept in its private `accounts` subdirectory. Restrict access to this data directory and keep it outside the web root. Set `CHESS_ROOM_DATA_DIR` to a writable directory on persistent storage. For Docker, mount the directory or volume where the container user `10001` can write. Open the public HTTPS page before creating an invite so its link uses the public address and the client connects over secure WebSockets.
 
 Render's Free web service clears local files on restart, redeploy, or idle spin-down. Use PostgreSQL for rejoin across deployments. File snapshots are not automatically imported. Online snapshots expire after 30 days without updates when no longer cached. Disconnected rooms leave memory after 30 minutes. Local games expire after 24 hours idle or a restart.
 
-Use `GET /health` for HTTP liveness. It returns `{"status":"UP"}` without waking the database. Each address can make up to 600 API requests and WebSocket messages per minute, including up to 30 game creations or rematch requests. REST returns HTTP 429 with Retry-After when limited.
+Use `GET /health` for HTTP liveness. It returns `{"status":"UP"}` without waking the database. Each address can make up to 600 API requests and WebSocket messages per minute, including up to 30 game creations or rematch requests. Login and registration share a limit of 15 attempts per minute per address. REST returns HTTP 429 with Retry-After when limited.
 
 ## Tests
 

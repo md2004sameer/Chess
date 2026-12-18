@@ -31,7 +31,7 @@ jobs:
           cache: npm
       - run: npm ci
       - run: for file in src/main/resources/static/*.js; do node --check "$file" || exit 1; done
-      - run: PGPASSWORD="$CHESS_TEST_PASSWORD" psql -h 127.0.0.1 -U chess -d chess -v ON_ERROR_STOP=1 -f db/migrations/001_rooms.sql
+      - run: PGPASSWORD="$CHESS_TEST_PASSWORD" psql -h 127.0.0.1 -U chess -d chess -v ON_ERROR_STOP=1 -f db/migrations/001_rooms.sql -f db/migrations/002_accounts.sql
       - run: ./gradlew test bootJar
       - run: npx playwright install --with-deps chromium firefox webkit
       - run: npm test

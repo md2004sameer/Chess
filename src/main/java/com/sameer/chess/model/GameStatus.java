@@ -7,6 +7,7 @@ public enum GameStatus {
     CHECKMATE,
     RESIGNED,
     TIMEOUT,
+    DRAW_TIMEOUT,
     STALEMATE,
     DRAW_FIFTY_MOVE,
     DRAW_THREEFOLD_REPETITION,

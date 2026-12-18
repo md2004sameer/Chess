@@ -23,9 +23,14 @@ final class TrafficLimits extends OncePerRequestFilter {
     private static final class Usage {
         int requests;
         int creations;
+        int credentials;
     }
 
-    synchronized boolean allow(String address, boolean create) {
+    boolean allow(String address, boolean create) {
+        return allow(address, create, false);
+    }
+
+    private synchronized boolean allow(String address, boolean create, boolean credentials) {
         long now = System.nanoTime();
         if (now - window >= TimeUnit.MINUTES.toNanos(1)) {
             clients.clear();
@@ -33,8 +38,10 @@ final class TrafficLimits extends OncePerRequestFilter {
         }
         if (clients.size() >= 16384 && !clients.containsKey(address)) return false;
         Usage usage = clients.computeIfAbsent(address, key -> new Usage());
-        if (usage.requests >= 600 || (create && usage.creations >= creationsPerMinute)) return false;
+        if (usage.requests >= 600 || (credentials && usage.credentials >= 15)
+                || (create && usage.creations >= creationsPerMinute)) return false;
         usage.requests++;
+        if (credentials) usage.credentials++;
         if (create) usage.creations++;
         return true;
     }
@@ -43,8 +50,11 @@ final class TrafficLimits extends OncePerRequestFilter {
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain)
             throws IOException, ServletException {
         String path = request.getServletPath();
+        if (path.isEmpty()) path = request.getRequestURI().substring(request.getContextPath().length());
+        boolean credentials = request.getMethod().equals("POST")
+                && (path.equals("/api/auth/login") || path.equals("/api/auth/register"));
         boolean create = (path.equals("/api/games") || path.equals("/api/computer")) && request.getMethod().equals("POST");
-        if ((path.startsWith("/api/") || path.equals("/ws/chess")) && !allow(request.getRemoteAddr(), create)) {
+        if ((path.startsWith("/api/") || path.equals("/ws/chess")) && !allow(request.getRemoteAddr(), create, credentials)) {
             response.setStatus(429);
             response.setHeader("Retry-After", "60");
             response.setContentType("application/json");

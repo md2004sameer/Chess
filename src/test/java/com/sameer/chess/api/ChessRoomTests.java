@@ -92,7 +92,13 @@ class ChessRoomTests {
             HttpRequest rest = HttpRequest.newBuilder(
                     URI.create("http://localhost:" + port + "/api/games/" + roomId + "/resign"))
                     .POST(HttpRequest.BodyPublishers.noBody()).build();
-            assertEquals(404, http.send(rest, HttpResponse.BodyHandlers.discarding()).statusCode());
+            assertEquals(403, http.send(rest, HttpResponse.BodyHandlers.discarding()).statusCode());
+            var session = http.send(HttpRequest.newBuilder(rest.uri().resolve("/api/auth/session")).build(),
+                    HttpResponse.BodyHandlers.ofString());
+            var authorized = HttpRequest.newBuilder(rest, (name, value) -> true)
+                    .header("Cookie", session.headers().firstValue("Set-Cookie").orElseThrow().split(";")[0])
+                    .header("X-CSRF-TOKEN", json.readTree(session.body()).path("csrfToken").asString()).build();
+            assertEquals(404, http.send(authorized, HttpResponse.BodyHandlers.discarding()).statusCode());
 
             black.close();
             assertFalse(white.receive("state").path("opponentConnected").asBoolean());

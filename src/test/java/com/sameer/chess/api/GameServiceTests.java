@@ -14,6 +14,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import org.junit.jupiter.api.Test;
+import org.springframework.mock.web.MockHttpServletRequest;
 import com.sameer.chess.api.dto.GameDto;
 import com.sameer.chess.api.dto.MoveDto;
 import com.sameer.chess.api.dto.MoveRequest;
@@ -23,7 +24,7 @@ import com.sameer.chess.api.error.IllegalMoveException;
 import com.sameer.chess.api.error.InvalidRequestException;
 
 class GameServiceTests {
-    private final GameService service = new GameService();
+    private final GameService service = new GameService(new GameOwner(new MockHttpServletRequest()));
 
     @Test
     void createsUniqueGamesAndReturnsStableSnapshots() {

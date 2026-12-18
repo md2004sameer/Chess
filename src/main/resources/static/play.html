@@ -12,11 +12,7 @@
   <meta property="og:description" content="Open the board to play chess with a friend.">
   <meta property="og:image" content="https://chess.orbitbot.in/chess-hero.webp">
   <title>Play Chess | Square One</title>
-  <script>
-    try {
-      if (localStorage.getItem("square-one.theme") === "light") document.documentElement.dataset.theme = "light";
-    } catch {}
-  </script>
+  <script src="theme-init.js"></script>
   <link rel="stylesheet" href="styles.css">
   <script type="module" src="app.js"></script>
 </head>
@@ -93,6 +89,7 @@
           <button id="retry-computer" type="button" class="text-button" hidden>Retry</button>
         </div>
         <div id="feedback" class="feedback" role="status" aria-atomic="true"></div>
+        <button id="retry-local" class="text-button" type="button" hidden>Reconnect</button>
         <div class="move-preview">
           <span id="move-preview"></span>
           <button id="cancel-premove" class="text-button" type="button" hidden>Cancel premove</button>
@@ -191,6 +188,13 @@
         <option value="ocean">Ocean Blue</option>
         <option value="midnight">Midnight</option>
         <option value="sandstone">Sandstone</option>
+      </select>
+      <label for="animation-speed">Move animation</label>
+      <select id="animation-speed" name="speed">
+        <option value="slow">Slow</option>
+        <option value="normal" selected>Normal</option>
+        <option value="fast">Fast</option>
+        <option value="off">Off</option>
       </select>
       <div class="dialog-actions">
         <button type="button" id="reset-appearance" class="text-button">Reset</button>

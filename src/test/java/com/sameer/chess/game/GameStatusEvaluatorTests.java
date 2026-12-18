@@ -47,6 +47,28 @@ class GameStatusEvaluatorTests {
     }
 
     @Test
+    void flagFallRequiresMatingMaterialForTheSideStillOnTime() {
+        for (Color side : Color.values()) {
+            Game bareOpponent = gameWith(side, new PiecePlacement("a2", side, PieceType.ROOK));
+            assertStatus(GameStatus.ACTIVE, bareOpponent);
+            bareOpponent.timeout();
+            assertStatus(GameStatus.DRAW_TIMEOUT, bareOpponent);
+            assertTrue(bareOpponent.legalMoves().isEmpty());
+            Game rookOpponent = gameWith(side, new PiecePlacement("a2", side.opposite(), PieceType.ROOK));
+            rookOpponent.timeout();
+            assertStatus(GameStatus.TIMEOUT, rookOpponent);
+        }
+        Game singleBishop = gameWith(Color.WHITE, new PiecePlacement("a2", Color.WHITE, PieceType.ROOK),
+                new PiecePlacement("c8", Color.BLACK, PieceType.BISHOP));
+        singleBishop.timeout();
+        assertStatus(GameStatus.DRAW_TIMEOUT, singleBishop);
+        Game helpmate = gameWith(Color.WHITE, new PiecePlacement("a2", Color.WHITE, PieceType.PAWN),
+                new PiecePlacement("c8", Color.BLACK, PieceType.BISHOP));
+        helpmate.timeout();
+        assertStatus(GameStatus.TIMEOUT, helpmate);
+    }
+
+    @Test
     void distinguishesCheckmateFromStalemateBeforeAutomaticDraws() {
         GameState stalemate = stalemateAtSeventyFiveMoveThreshold();
 

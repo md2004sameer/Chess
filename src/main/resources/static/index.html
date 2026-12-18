@@ -32,11 +32,7 @@
       "isAccessibleForFree": true
     }
   </script>
-  <script>
-    try {
-      if (localStorage.getItem("square-one.theme") === "light") document.documentElement.dataset.theme = "light";
-    } catch {}
-  </script>
+  <script src="theme-init.js"></script>
   <link rel="stylesheet" href="styles.css">
   <link rel="stylesheet" href="landing.css">
   <script type="module" src="landing.js"></script>
@@ -47,6 +43,7 @@
       <img src="knight.svg" alt="" width="32" height="32">
       <span>square<span class="brand-accent">one</span></span>
     </a>
+    <button id="account" type="button" class="header-action" aria-haspopup="dialog">Sign in</button>
     <button id="theme" type="button" aria-label="Dark mode" aria-pressed="false">
       <svg viewBox="0 0 24 24" aria-hidden="true">
         <path class="moon" d="M21 13A9 9 0 0 1 11 3a9 9 0 1 0 10 10Z"/>
@@ -86,6 +83,23 @@
       </div>
     </section>
   </main>
+  <dialog id="account-dialog" aria-labelledby="account-title">
+    <form method="dialog"><button class="icon-button result-dismiss" aria-label="Close account">×</button></form>
+    <h2 id="account-title">Sign in</h2>
+    <p id="account-note">Pick up your latest games on another device. You can always play as a guest.</p>
+    <form id="account-form" method="post">
+      <label for="username">Username</label>
+      <input id="username" name="username" required autocomplete="username" autocapitalize="none"
+             spellcheck="false" maxlength="24" pattern="[a-zA-Z0-9_]{3,24}" title="3–24 letters, numbers or underscores">
+      <label for="password">Password</label>
+      <input id="password" name="password" type="password" required autocomplete="current-password" maxlength="128">
+      <p id="account-hint" hidden>Use 3–24 letters, numbers or underscores for your username and at least 15 characters for your password.</p>
+      <button class="button button-primary" id="account-submit" type="submit">Sign in</button>
+      <button class="text-button" id="account-switch" type="button">Create account</button>
+    </form>
+    <button class="button button-secondary" id="sign-out" type="button" hidden>Sign out</button>
+    <p id="account-error" class="join-error" role="alert"></p>
+  </dialog>
   <dialog id="join-dialog" aria-labelledby="join-title">
     <form method="dialog"><button class="icon-button result-dismiss" aria-label="Close join dialog">×</button></form>
     <h2 id="join-title">Join a game</h2>

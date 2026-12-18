@@ -1,9 +1,8 @@
 package com.sameer.chess.api;
 
 import static org.hamcrest.Matchers.hasSize;
-import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.options;
-import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -14,13 +13,26 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.MediaType;
+import org.springframework.mock.web.MockHttpSession;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
+import org.springframework.test.web.servlet.request.MockMvcRequestBuilders;
 import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 
 @SpringBootTest(properties = "app.cors.allowed-origins=https://frontend.example")
 @AutoConfigureMockMvc
 class GameControllerTests {
+    private final MockHttpSession session = new MockHttpSession();
+
+    private MockHttpServletRequestBuilder get(String path, Object... args) {
+        return MockMvcRequestBuilders.get(path, args).session(session);
+    }
+
+    private MockHttpServletRequestBuilder post(String path, Object... args) {
+        return MockMvcRequestBuilders.post(path, args).session(session).with(csrf());
+    }
+
     @Autowired
     private MockMvc mockMvc;
 
@@ -71,6 +83,13 @@ class GameControllerTests {
                 .andExpect(jsonPath("$.activeColor").value("BLACK"))
                 .andExpect(jsonPath("$.moveCount").value(1))
                 .andExpect(jsonPath("$.sanHistory[0]").value("e4"));
+
+        mockMvc.perform(get("/api/games/{gameId}/snapshot", gameId))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.game.activeColor").value("BLACK"))
+                .andExpect(jsonPath("$.game.moveCount").value(1))
+                .andExpect(jsonPath("$.moves[0].to").value("e4"))
+                .andExpect(jsonPath("$.legal", hasSize(20)));
 
         mockMvc.perform(get("/api/games/{gameId}/moves", gameId))
                 .andExpect(status().isOk())
@@ -172,10 +191,11 @@ class GameControllerTests {
 
         mockMvc.perform(options("/api/games")
                         .header("Origin", "https://frontend.example")
+                        .header("Access-Control-Request-Headers", "Content-Type, X-CSRF-TOKEN")
                         .header("Access-Control-Request-Method", "POST"))
                 .andExpect(status().isOk())
-                .andExpect(header().string(
-                        "Access-Control-Allow-Origin", "https://frontend.example"));
+                .andExpect(header().string("Access-Control-Allow-Credentials", "true"))
+                .andExpect(header().string("Access-Control-Allow-Origin", "https://frontend.example"));
         mockMvc.perform(options("/api/games")
                         .header("Origin", "https://unlisted.example")
                         .header("Access-Control-Request-Method", "POST"))

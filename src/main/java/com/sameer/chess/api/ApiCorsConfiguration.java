@@ -18,6 +18,9 @@ public class ApiCorsConfiguration implements WebMvcConfigurer {
         for (String origin : configuredOrigins.split(",")) {
             String trimmedOrigin = origin.trim();
             if (!trimmedOrigin.isEmpty()) {
+                if (trimmedOrigin.contains("*") || trimmedOrigin.equals("null")) {
+                    throw new IllegalArgumentException("CORS requires explicit trusted origins");
+                }
                 origins.add(trimmedOrigin);
             }
         }
@@ -30,8 +33,8 @@ public class ApiCorsConfiguration implements WebMvcConfigurer {
         registry.addMapping("/api/**")
                 .allowedOrigins(allowedOrigins.toArray(String[]::new))
                 .allowedMethods("GET", "POST", "OPTIONS")
-                .allowedHeaders("Accept", "Content-Type")
+                .allowedHeaders("Accept", "Content-Type", "X-CSRF-TOKEN")
                 .exposedHeaders("Location")
-                .allowCredentials(false);
+                .allowCredentials(true);
     }
 }

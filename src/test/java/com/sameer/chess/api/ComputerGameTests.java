@@ -7,6 +7,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 import java.util.List;
 import org.junit.jupiter.api.Test;
+import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerAdapter;
@@ -20,7 +21,7 @@ import com.sameer.chess.model.Color;
 class ComputerGameTests {
     @Test
     void bothSidesCanMoveResumeAndReviewWithoutCompilerParameterNames() throws Exception {
-        var controller = new ComputerGameController();
+        var controller = new ComputerGameController(new GameOwner(new MockHttpServletRequest()));
         var mvc = MockMvcBuilders.standaloneSetup(controller).build();
         // Editor builds can omit the -parameters metadata supplied by Gradle.
         mvc.getDispatcherServlet().getWebApplicationContext()
@@ -86,6 +87,23 @@ class ComputerGameTests {
         assertEquals(2, end.game().moveCount());
         assertTrue(end.legal().isEmpty());
         assertEquals(end, match.update(null, 200000));
+    }
+
+    @Test
+    void failedEngineFreezesOnlyItsOwnTimeUntilAReplyArrives() {
+        var match = new ComputerGame(new Settings(Color.WHITE, 2, 3));
+        Action pause = new Action("pause-engine", 1L, null);
+        match.update(move(0, "e2", "e4"), 1000);
+        var paused = match.update(pause, 2000);
+        assertEquals(0, paused.clock().startedAt());
+        assertEquals(179000, paused.clock().black());
+        assertEquals(paused, match.update(null, 500000));
+        assertEquals(paused, match.update(move(1, "e7", "e5"), 500001));
+        var resumed = match.update(move(2, "e7", "e5"), 500002);
+        assertEquals(500002, resumed.clock().startedAt());
+        assertEquals(179000, resumed.clock().black());
+        assertThrows(InvalidRequestException.class,
+                () -> match.update(new Action("pause-engine", 3L, null), 500003));
     }
 
     @Test

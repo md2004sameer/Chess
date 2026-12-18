@@ -18,14 +18,30 @@ import com.sameer.chess.api.error.GameNotFoundException;
 @RestController
 @RequestMapping("/api/computer")
 public final class ComputerGameController {
-    private final ConcurrentHashMap<UUID, ComputerGame> games = new ConcurrentHashMap<>();
+    private record Board(String owner, ComputerGame game) {}
+    private final GameOwner owner;
+    private final ConcurrentHashMap<UUID, Board> games = new ConcurrentHashMap<>();
+
+    ComputerGameController(GameOwner owner) {
+        this.owner = owner;
+    }
 
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
     public ComputerGame.Snapshot create(@RequestBody ComputerGame.Settings settings) {
         var game = new ComputerGame(settings);
-        games.put(game.id(), game);
+        games.put(game.id(), new Board(owner.current(), game));
         return game.update(null);
+    }
+
+    @GetMapping("/recent")
+    RecentGame recent() {
+        String account = owner.current();
+        return games.values().stream()
+                .filter(board -> board.owner().equals(account))
+                .map(Board::game)
+                .max(java.util.Comparator.comparingLong(ComputerGame::lastUsed))
+                .map(ComputerGame::summary).orElse(null);
     }
 
     @GetMapping("/{id}")
@@ -44,14 +60,14 @@ public final class ComputerGameController {
     }
 
     private ComputerGame find(UUID id) {
-        var game = games.get(id);
-        if (game == null) throw new GameNotFoundException(id);
-        return game;
+        var board = games.get(id);
+        if (board == null || !owner.owns(board.owner())) throw new GameNotFoundException(id);
+        return board.game();
     }
 
     @Scheduled(fixedDelay = 600000)
     void removeIdleGames() {
         long cutoff = System.currentTimeMillis() - Duration.ofHours(24).toMillis();
-        games.values().removeIf(game -> game.lastUsed() < cutoff);
+        games.values().removeIf(board -> board.game().lastUsed() < cutoff);
     }
 }

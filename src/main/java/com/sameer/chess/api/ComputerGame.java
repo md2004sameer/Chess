@@ -45,6 +45,11 @@ final class ComputerGame {
     UUID id() { return id; }
     long lastUsed() { return lastUsed; }
 
+    synchronized RecentGame summary() {
+        if (game.isOver() || (clock != null && clock.due(game.activeColor(), System.currentTimeMillis()))) return null;
+        return new RecentGame(id, game.getHistory().size(), settings.color().name(), settings.level());
+    }
+
     synchronized PositionDto position(int ply) {
         lastUsed = System.currentTimeMillis();
         return GameService.position(game, ply);
@@ -64,7 +69,13 @@ final class ComputerGame {
         }
         // A delayed engine reply, retry or second tab receives the current board.
         if (action != null && !game.isOver() && action.revision() == revision) {
+            boolean pause = action.type().equals("pause-engine");
             switch (action.type()) {
+                case "pause-engine" -> {
+                    if (clock == null || active == settings.color() || clock.startedAt() == 0) {
+                        throw new InvalidRequestException("Only a running computer turn can be paused.");
+                    }
+                }
                 case "move" -> GameService.playMove(game, GameService.toMove(action.move()));
                 case "draw" -> GameService.claimDraw(game);
                 case "resign" -> GameService.resign(game);
@@ -73,8 +84,9 @@ final class ComputerGame {
             }
             revision++;
             if (clock != null) {
-                clock = clock.settle(active, now, game.isOver());
-                if (!game.isOver()) clock = clock.start(now);
+                // On retry the engine's first valid move starts the human clock again.
+                clock = clock.settle(active, now, pause || game.isOver());
+                if (!pause && !game.isOver()) clock = clock.start(now);
             }
         }
         RoomClock display = clock == null ? null : clock.settle(game.activeColor(), now, game.isOver());

@@ -209,7 +209,7 @@ public final class Game {
 
     /** The room clock expired for the side to move. */
     public void timeout() {
-        if (!isOver()) state.setStatus(GameStatus.TIMEOUT);
+        if (!isOver()) state.setStatus(statusEvaluator.onTimeout(state));
     }
 
     /** Ends an active game by resignation; the active side is the resigning player. */

@@ -30,14 +30,46 @@ import com.sameer.chess.model.Position;
 public final class GameService {
     private final ConcurrentMap<UUID, GameSession> games = new ConcurrentHashMap<>();
 
+    private final GameOwner owner;
+
+    GameService(GameOwner owner) {
+        this.owner = owner;
+    }
+
     public GameDto createGame() {
         UUID gameId;
-        GameSession session = new GameSession(Game.newGame());
+        GameSession session = new GameSession(Game.newGame(), owner.current());
         do {
             gameId = UUID.randomUUID();
         } while (games.putIfAbsent(gameId, session) != null);
         synchronized (session) {
             return toGameDto(gameId, session.game);
+        }
+    }
+
+    // Looking at the home page should not extend a board's lifetime.
+    RecentGame recent() {
+        String account = owner.current();
+        var latest = games.entrySet().stream()
+                .filter(entry -> entry.getValue().owner.equals(account))
+                .max(java.util.Comparator.comparingLong(entry -> entry.getValue().lastUsed));
+        if (latest.isEmpty()) return null;
+        var session = latest.get().getValue();
+        synchronized (session) {
+            Game game = session.game;
+            return game.isOver() ? null : new RecentGame(latest.get().getKey(), game.getHistory().size(),
+                    game.activeColor().name(), null);
+        }
+    }
+
+    public record Snapshot(GameDto game, List<MoveDto> moves, List<MoveDto> legal) {}
+
+    // Board, history and destinations must always describe the same position.
+    public Snapshot snapshot(UUID gameId) {
+        GameSession session = findSession(gameId);
+        synchronized (session) {
+            Game game = session.game;
+            return new Snapshot(toGameDto(gameId, game), moveHistory(game), legalMoves(game));
         }
     }
 
@@ -150,6 +182,7 @@ public final class GameService {
             throw new InvalidRequestException("A game UUID is required.");
         }
         GameSession session = games.computeIfPresent(gameId, (id, existing) -> {
+            if (!owner.owns(existing.owner)) throw new GameNotFoundException(gameId);
             existing.lastUsed = System.nanoTime();
             return existing;
         });
@@ -232,9 +265,11 @@ public final class GameService {
 
     private static final class GameSession {
         private final Game game;
+        private final String owner;
         private volatile long lastUsed = System.nanoTime();
 
-        private GameSession(Game game) {
+        private GameSession(Game game, String owner) {
+            this.owner = owner;
             this.game = game;
         }
     }

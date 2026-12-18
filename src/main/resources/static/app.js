@@ -1,5 +1,6 @@
+import { secureFetch } from "./session.js";
 import { setupDrag } from "./drag.js";
-import { pieceIcon, setupAppearance } from "./board-ui.js";
+import { pieceIcon, setupAppearance, animationScale } from "./board-ui.js";
 import { exportGame, setupSound } from "./game-tools.js";
 import { Stockfish, levels } from "./stockfish.js";
 import { COMPUTER_GAME_KEY, connectRoom, LAST_ROOM_KEY, LOCAL_GAME_KEY, rememberGame, normalizeRoomId, randomRoomId, newInviteId, roomCode, roomUrl } from "./room.js";
@@ -11,6 +12,7 @@ const END_REASONS = {
   CHECKMATE: "Checkmate",
   RESIGNED: "Resignation",
   TIMEOUT: "Time expired",
+  DRAW_TIMEOUT: "Time expired · Insufficient mating material",
   STALEMATE: "Stalemate",
   DRAW_FIFTY_MOVE: "Fifty-move rule",
   DRAW_THREEFOLD_REPETITION: "Threefold repetition",
@@ -78,7 +80,8 @@ class ApiError extends Error {
 async function api(path = "", options = {}) {
   let response;
   try {
-    response = await fetch(API + path, {
+    response = await secureFetch(API + path, {
+      signal: AbortSignal.timeout(12000),
       ...options,
       headers: { Accept: "application/json", ...(options.body && { "Content-Type": "application/json" }) }
     });
@@ -88,6 +91,21 @@ async function api(path = "", options = {}) {
   const data = await response.json().catch(() => null);
   if (!response.ok || !data) throw new ApiError(response.status, data?.message || "The request could not be completed.");
   return data;
+}
+
+function transient(error) {
+  return error instanceof ApiError && (!error.status || error.status >= 500 || error.status === 408);
+}
+
+async function readPosition(path) {
+  try {
+    return await api(path);
+  } catch (error) {
+    if (!transient(error)) throw error;
+    showFeedback("Reconnecting… Checking the position.", "notice");
+    await new Promise(resolve => setTimeout(resolve, 400));
+    return api(path);
+  }
 }
 
 function text(element, value) {
@@ -106,11 +124,11 @@ function terminal() {
 }
 
 function turnAvailable() {
-  return Boolean(state.game) && !state.busy && state.reviewPly === null && !terminal();
+  return Boolean(state.game) && !state.busy && !state.error && state.reviewPly === null && !terminal();
 }
 
 function canMove() {
-  if (computer) return turnAvailable() && !state.error && computer.color === state.game.activeColor;
+  if (computer) return turnAvailable() && computer.color === state.game.activeColor;
   return turnAvailable() && (!room || (
     room.connection === "connected" && (room.opponentConnected || room.clock?.startedAt) && room.color === state.game.activeColor
   ));
@@ -122,7 +140,7 @@ function canPremove() {
 }
 
 function canResign() {
-  return Boolean(state.game) && !state.busy && !terminal() &&
+  return Boolean(state.game) && !state.busy && !state.error && !terminal() &&
     (!room || (room.connection === "connected" && room.opponentJoined));
 }
 
@@ -171,7 +189,8 @@ function resultDetails() {
 function roomNotice() {
   if (!room) return null;
   if (room.connection === "unavailable") return "Room unavailable";
-  if (room.connection === "reconnecting") return "Reconnecting…";
+  if (room.connection === "reconnecting") return room.clock?.startedAt
+    ? "Reconnecting… Clock running" : "Reconnecting…";
   if (room.connection === "connecting") {
     if (room.creating) return "Creating room…";
     return room.rejoining ? "Rejoining game…" : "Joining game…";
@@ -189,11 +208,13 @@ function renderStatus() {
   const timedDisconnect = room?.connection === "connected" && room.opponentJoined &&
     !room.opponentConnected && room.clock?.startedAt;
   // Keep a live turn announcement for screen readers. The player row shows it visually.
-  const showNotice = !game || Boolean(notice || timedDisconnect) || terminal();
+  const showNotice = !game || (!computer && state.error) || Boolean(notice || timedDisconnect) || terminal();
   if (game && terminal()) {
     label = resultDetails().title + " · " + END_REASONS[game.status];
   } else if (timedDisconnect) {
     label = "Opponent disconnected · Clock running";
+  } else if (state.error) {
+    label = "Waiting for the latest position";
   } else if (game && !notice) {
     const check = game.status === "CHECK";
     if (computer) {
@@ -212,6 +233,7 @@ function renderStatus() {
 }
 
 function renderBoard() {
+  state.cancelAnimation?.();
   resetDrag();
   if (!state.busy) state.drop = null;
   const position = viewPosition();
@@ -293,9 +315,22 @@ function boardSquare(square) {
   return elements.board.querySelector('[data-square="' + square + '"]');
 }
 
+// Count the position on display so promotions, takebacks and review stay accurate.
+const materialValues = { PAWN: 1, KNIGHT: 3, BISHOP: 3, ROOK: 5, QUEEN: 9, KING: 0 };
+function materialBalance(position) {
+  let balance = 0;
+  for (const row of position?.board || []) {
+    for (const piece of row) {
+      if (piece) balance += materialValues[piece.type] * (piece.color === "WHITE" ? 1 : -1);
+    }
+  }
+  return balance;
+}
+
 function renderPlayers() {
   const position = viewPosition();
-  const activeColor = state.reviewPly === null && !terminal() && !roomNotice() ? state.game?.activeColor : null;
+  const balance = materialBalance(position);
+  const activeColor = !state.error && !state.busy && state.reviewPly === null && !terminal() && !roomNotice() ? state.game?.activeColor : null;
   const checkColor = position && ["CHECK", "CHECKMATE"].includes(position.status) ? position.activeColor : null;
   for (const { color, strip, indicator } of players) {
     const name = state.names[color] || colorName(color);
@@ -309,10 +344,11 @@ function renderPlayers() {
     text(seat, own ? "(You)" : "");
     seat.hidden = !own;
     strip.classList.toggle("is-in-check", color === checkColor);
-    text(indicator, color === checkColor
+    text(indicator, computer?.failure && !own && color === activeColor ? "Paused" : color === checkColor
       ? (position.status === "CHECKMATE" ? "Checkmated" : "In check")
-      : color === activeColor ? (own ? "Your move" : computer ? (computer.failure ? "Paused" : "Thinking…") : "To move") : "");
-    renderCaptures(strip.querySelector(".captured-pieces"), position?.capturedPieces || [], color);
+      : color === activeColor ? (own ? "Your move" : computer ? "Thinking…" : "To move") : "");
+    renderCaptures(strip.querySelector(".captured-pieces"), position?.capturedPieces || [], color,
+      color === "WHITE" ? balance : -balance);
   }
 
   const top = players[state.flipped ? 0 : 1].strip;
@@ -323,15 +359,15 @@ function renderPlayers() {
   }
 }
 
-function renderCaptures(tray, captures, color) {
+function renderCaptures(tray, captures, color, advantage) {
   const victim = otherColor(color);
   const counts = new Map();
   for (const piece of captures) {
     if (piece.color === victim) counts.set(piece.type, (counts.get(piece.type) || 0) + 1);
   }
   tray.replaceChildren();
-  tray.hidden = !counts.size;
-  if (!counts.size) return;
+  tray.hidden = !counts.size && advantage <= 0;
+  if (tray.hidden) return;
   const descriptions = [];
   for (const type of CAPTURE_ORDER) {
     const count = counts.get(type);
@@ -348,7 +384,14 @@ function renderCaptures(tray, captures, color) {
     tray.append(group);
     descriptions.push(count + " " + colorName(victim).toLowerCase() + " " + type.toLowerCase() + (count > 1 ? "s" : ""));
   }
-  tray.setAttribute("aria-label", "Captured by " + colorName(color) + ": " + descriptions.join(", "));
+  if (advantage > 0) {
+    const score = document.createElement("span");
+    score.className = "material";
+    score.textContent = "+" + advantage;
+    tray.append(score);
+  }
+  const summary = descriptions.length ? "Captured by " + colorName(color) + ": " + descriptions.join(", ") + ". " : "";
+  tray.setAttribute("aria-label", summary + (advantage > 0 ? colorName(color) + " ahead by " + advantage : ""));
 }
 
 function renderHistory() {
@@ -408,6 +451,8 @@ function renderReview() {
   const notation = state.game?.sanHistory?.[ply - 1];
   const label = ply === 0 ? "Starting position" : (notation || "Position " + ply) + " · " + ply + " of " + state.moves.length;
   text($("#review-position"), state.reviewFrame?.ply === ply ? label : "Loading position…");
+  const yourTurn = !terminal() && !roomNotice() && (room || computer)?.color === state.game.activeColor;
+  text($("#review-exit"), yourTurn ? "Your turn · Return to game" : "Exit review");
 }
 
 function renderMovePreview() {
@@ -475,6 +520,7 @@ function renderRoom() {
 
 function render() {
   renderStatus();
+  $("#retry-local").hidden = Boolean(room || computer || !state.error || state.busy);
   renderRoom();
   renderComputer();
   renderPlayers();
@@ -523,7 +569,7 @@ function capturedSquares(previousGame, nextGame, move, rookMove) {
   return captures;
 }
 
-async function animateConfirmedMove(move, previousGame, nextGame, generation) {
+async function animateConfirmedMove(move, previousGame, nextGame, committed) {
   const cleanup = [];
   const animations = [];
   const overlayPieces = [];
@@ -540,29 +586,22 @@ async function animateConfirmedMove(move, previousGame, nextGame, generation) {
   const cancelAnimation = () => finish(true);
   state.cancelAnimation = cancelAnimation;
 
-  const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const scale = animationScale();
+  if (!scale) return finish();
   const rookMove = castleRookMove(move, previousGame);
-  const motions = [move, ...(rookMove ? [rookMove] : [])];
-  const movingOrigins = new Set(motions.map((motion) => motion.from));
+  const motions = rookMove ? [move, rookMove] : [move];
   const captures = capturedSquares(previousGame, nextGame, move, rookMove);
-  const dropped = state.drop?.from === move.from && state.drop.to === move.to;
+  const dropped = !committed && state.drop?.from === move.from && state.drop.to === move.to;
   const paced = computer && !computer.timePressure;
   const distance = Math.hypot(fileOf(move.to) - fileOf(move.from), move.to[1] - move.from[1]);
-  const duration = paced ? Math.min(480, 265 + 38 * distance) : 205;
+  const duration = scale * (paced ? Math.min(480, 265 + 38 * distance) : rookMove ? 315 : 220);
 
   for (const motion of motions) {
     if (dropped && motion === move) continue;
     const sourceSquare = elements.board.querySelector(`[data-square="${motion.from}"]`);
     const targetSquare = elements.board.querySelector(`[data-square="${motion.to}"]`);
-    const sourcePiece = sourceSquare?.querySelector(".chess-piece");
+    const sourcePiece = (committed ? targetSquare : sourceSquare)?.querySelector(".chess-piece");
     if (!sourceSquare || !targetSquare || !sourcePiece) continue;
-    if (reducedMotion) {
-      if (typeof targetSquare.animate === "function") {
-        animations.push(targetSquare.animate([{ filter: "brightness(1.15)" }, { filter: "brightness(1)" }], { duration: 65 }));
-      }
-      continue;
-    }
-
     const pieceRect = sourcePiece.getBoundingClientRect();
     const sourceRect = sourceSquare.getBoundingClientRect();
     const targetRect = targetSquare.getBoundingClientRect();
@@ -572,7 +611,9 @@ async function animateConfirmedMove(move, previousGame, nextGame, generation) {
     const startY = sourceRect.top + sourceRect.height / 2 - height / 2;
     const endX = targetRect.left + targetRect.width / 2 - width / 2;
     const endY = targetRect.top + targetRect.height / 2 - height / 2;
-    const animatedPiece = sourcePiece.cloneNode(true);
+    const animatedPiece = committed && motion.promotion
+      ? pieceIcon("PAWN", previousGame.activeColor) : sourcePiece.cloneNode(true);
+    if (rookMove && motion === move) animatedPiece.style.zIndex = "1101";
     animatedPiece.classList.add("piece-animation");
     animatedPiece.style.width = `${width}px`;
     animatedPiece.style.height = `${height}px`;
@@ -588,15 +629,16 @@ async function animateConfirmedMove(move, previousGame, nextGame, generation) {
 
     if (typeof animatedPiece.animate === "function") {
       const frames = [{ transform: `translate3d(${startX}px, ${startY}px, 0)` }];
-      if (paced) {
+      if (paced || rookMove) {
         const midX = (startX + endX) / 2;
-        const midY = (startY + endY) / 2 - height * .045;
+        const lift = rookMove ? (motion === move ? .24 : -.08) : .045;
+        const midY = (startY + endY) / 2 - height * lift;
         frames.push({ transform: `translate3d(${midX}px, ${midY}px, 0) scale(1.055)` });
       }
       frames.push({ transform: `translate3d(${endX}px, ${endY}px, 0)` });
       animations.push(animatedPiece.animate(frames, {
         duration,
-        easing: paced ? "cubic-bezier(.34, .06, .3, 1)" : "cubic-bezier(0.2, 0.65, 0.25, 1)",
+        easing: "cubic-bezier(.34, .06, .3, 1)",
         fill: "forwards"
       }));
     } else {
@@ -605,37 +647,31 @@ async function animateConfirmedMove(move, previousGame, nextGame, generation) {
   }
 
   for (const squareName of captures) {
-    if (movingOrigins.has(squareName)) continue;
-    const capturedPiece = elements.board
-      .querySelector(`[data-square="${squareName}"]`)
-      ?.querySelector(".chess-piece");
-    if (!capturedPiece) continue;
-    if (typeof capturedPiece.animate === "function") {
-      animations.push(capturedPiece.animate(reducedMotion ? [{ opacity: 1 }, { opacity: 0 }] : [
-        { opacity: 1, transform: "scale(1)" }, { opacity: 0, transform: "scale(.68) translateY(8%)" }
-      ], {
-        delay: dropped || reducedMotion ? 0 : paced ? duration * .56 : 54,
-        duration: reducedMotion ? 50 : 122,
-        easing: "ease-out",
-        fill: "forwards"
-      }));
-    } else {
-      const oldVisibility = capturedPiece.style.visibility;
-      capturedPiece.style.visibility = "hidden";
-      cleanup.push(() => { capturedPiece.style.visibility = oldVisibility; });
+    const square = boardSquare(squareName);
+    let victim = square?.querySelector(".chess-piece");
+    if (committed && square) {
+      const captured = pieceAtSnapshot(previousGame, squareName);
+      victim = pieceIcon(captured.type, captured.color);
+      victim.classList.add("capture-overlay");
+      square.append(victim);
+      overlayPieces.push(victim);
     }
+    if (!victim?.animate) continue;
+    animations.push(victim.animate([
+      { opacity: 1, transform: "scale(1)" }, { opacity: 0, transform: "scale(.72)" }
+    ], {
+      delay: dropped ? 0 : duration * .53,
+      duration: dropped ? 125 * scale : duration * .44,
+      easing: "ease-in-out", fill: "forwards"
+    }));
   }
 
   try {
-    await Promise.all(animations.map((animation) => animation.finished.catch(() => undefined)));
-    if (generation !== state.generation) finish(true);
-    return { finish };
-  } catch (error) {
-    finish(true);
-    throw error;
+    await Promise.allSettled(animations.map(animation => animation.finished));
+  } finally {
+    finish();
   }
 }
-
 
 function clearSelection() {
   if (computer) computer.hint = null;
@@ -729,20 +765,23 @@ async function applyGame(game, moves, legal, announce = false) {
   const generation = state.generation;
   const sameGame = previous?.gameId === game.gameId;
   const advanced = sameGame && game.moveCount === previous.moveCount + 1;
-  if (advanced && state.reviewPly === null && moves.length) {
+  const animate = advanced && state.reviewPly === null && moves.length && animationScale();
+  // Publish the position immediately when our clock starts. A new selection can
+  // finish the visual transition without waiting for the opponent's piece to land.
+  const interactive = animate && !END_REASONS[game.status] && game.activeColor === (computer || room)?.color;
+  if (advanced) clearSelection();
+  if (animate && !interactive) {
     state.busy = true;
-    clearSelection();
     renderBoard();
-    try {
-      const animation = await animateConfirmedMove(moves.at(-1), previous, game, generation);
-      animation.finish(generation !== state.generation);
-    } catch {
-      state.cancelAnimation?.();
-    }
+    await animateConfirmedMove(moves.at(-1), previous, game, false).catch(() => state.cancelAnimation?.());
   }
   if (generation !== state.generation) return false;
   state.game = game;
-  rememberGame(game, (room || computer)?.color, terminal(), computer?.level);
+  try {
+    rememberGame(game, (room || computer)?.color, terminal(), computer?.level);
+  } catch {
+    showFeedback("Browser storage unavailable. Keep this tab open to play.", "notice", 5000);
+  }
   state.moves = moves;
   state.legal = legal;
   state.busy = Boolean(room?.pending);
@@ -750,14 +789,36 @@ async function applyGame(game, moves, legal, announce = false) {
   if (!sameGame || terminal()) cancelPremove();
   render();
   const last = moves.at(-1);
-  if (advanced && last?.promotion && state.reviewPly === null && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
+  if (advanced && announce && state.reviewPly === null) {
+    const destination = boardSquare(last.to);
+    destination?.classList.add("confirmed");
+    setTimeout(() => destination?.classList.remove("confirmed"), 750);
+  }
+  if (interactive) {
+    void animateConfirmedMove(last, previous, game, true).catch(() => state.cancelAnimation?.());
+  } else if (animate && last?.promotion && state.reviewPly === null) {
     boardSquare(last.to)?.querySelector(".chess-piece")?.animate?.([
       { transform: "scale(.76)", opacity: .65 },
       { transform: "scale(1.08)", offset: .62 },
       { transform: "scale(1)", opacity: 1 }
-    ], { duration: 225, easing: "ease-out" });
+    ], { duration: 225 * animationScale(), easing: "ease-out" });
   }
   return true;
+}
+
+async function refreshLocal(id, announce = false) {
+  const { game, moves, legal } = await readPosition("/" + encodeURIComponent(id) + "/snapshot");
+  state.error = false;
+  showFeedback();
+  await applyGame(game, moves, legal, announce);
+}
+
+function localFailure(error) {
+  state.busy = false;
+  state.error = true;
+  showFeedback(error.status === 404 ? "This game expired. Start a new game from More."
+    : "Could not sync the position. Reconnect to continue.", "error");
+  render();
 }
 
 async function loadLocal(fresh = false) {
@@ -767,60 +828,53 @@ async function loadLocal(fresh = false) {
   showFeedback();
   render();
   try {
-    let game;
-    const saved = !fresh && sessionStorage.getItem(LOCAL_GAME_KEY);
-    if (saved) {
-      try {
-        game = await api("/" + encodeURIComponent(saved));
-      } catch (error) {
-        if (error.status !== 404) throw error;
-      }
+    let id = state.game?.gameId;
+    if (!fresh && !id) {
+      try { id = sessionStorage.getItem(LOCAL_GAME_KEY); } catch {}
     }
-    game ||= await api("", { method: "POST" });
-    sessionStorage.setItem(LOCAL_GAME_KEY, game.gameId);
-    const path = "/" + encodeURIComponent(game.gameId);
-    const [moves, legal] = await Promise.all([api(path + "/moves"), api(path + "/legal-moves")]);
-    await applyGame(game, moves, legal);
+    if (!id) {
+      id = (await api("", { method: "POST" })).gameId;
+      try { sessionStorage.setItem(LOCAL_GAME_KEY, id); } catch {}
+    }
+    await refreshLocal(id);
   } catch (error) {
-    state.error = true;
-    state.busy = false;
-    showFeedback(error.message, "error");
-    render();
+    localFailure(error);
   }
 }
 
 async function mutateLocal(type, move) {
-  const path = "/" + encodeURIComponent(state.game.gameId);
   const previous = state.game;
+  const path = "/" + encodeURIComponent(previous.gameId);
   state.busy = true;
   clearSelection();
+  showFeedback();
   render();
   const target = type === "move" ? "/moves" : "/" + type;
   const options = { method: "POST", ...(move && { body: JSON.stringify(move) }) };
   try {
     const game = await api(path + target, options);
-    if (type !== "move") {
-      await applyGame(game, state.moves, []);
-      return;
-    }
-    const [moves, legal] = await Promise.allSettled([api(path + "/moves"), api(path + "/legal-moves")]);
-    await applyGame(game, moves.value || [...state.moves, move], legal.value || [], true);
-    if (!legal.value) showFeedback("Move accepted. Reload to refresh the available moves.", "error");
+    if (type !== "move") return await applyGame(game, state.moves, []);
+    await refreshLocal(previous.gameId, true);
   } catch (error) {
-    state.busy = false;
-    showFeedback(error.message, "error", 6500);
-    if (state.game === previous && [0, 409].includes(error.status)) {
-      try {
-        const [game, moves, legal] = await Promise.all([api(path), api(path + "/moves"), api(path + "/legal-moves")]);
-        await applyGame(game, moves, legal);
-      } catch {
-        render();
+    // The server may have accepted a move before the connection was lost.
+    // Read back the position instead of submitting an unversioned action twice.
+    try {
+      await refreshLocal(previous.gameId, true);
+      if (state.game.moveCount === previous.moveCount && !terminal()) {
+        showFeedback(transient(error) ? "Move not received. Please try again." : error.message, "error", 4500);
       }
-    } else {
-      render();
+    } catch (refreshError) {
+      localFailure(refreshError);
     }
   }
 }
+
+$("#retry-local").addEventListener("click", () => void loadLocal());
+window.addEventListener("online", () => {
+  if (!state.error || state.busy || room) return;
+  if (computer) void updateComputer();
+  else void loadLocal();
+});
 
 function renderComputer() {
   if (!computer) return;
@@ -828,7 +882,7 @@ function renderComputer() {
   $("#computer-tools").hidden = state.reviewPly !== null || (terminal() && !failure);
   $(".practice-actions").hidden = !state.game || terminal() || minutes !== 0;
   $("#hint").disabled = !canMove() || searching || Boolean(hint);
-  $("#undo").disabled = state.busy || state.moves.length < (color === "WHITE" ? 1 : 2);
+  $("#undo").disabled = state.busy || state.error || state.moves.length < (color === "WHITE" ? 1 : 2);
   $("#retry-computer").hidden = !failure || state.busy;
   const suffix = hint?.promotion ? " · Promote to " + PROMOTIONS[hint.promotion].toLowerCase() : "";
   text($("#computer-message"), failure || (hint ? "Try " + hint.from + " → " + hint.to + suffix
@@ -837,8 +891,11 @@ function renderComputer() {
 
 function replyTime(playerTime, remaining) {
   // Mirror the player's tempo within a comfortable range, even after a long interruption.
-  const pace = state.legal.length === 1 ? 800 : Math.max(1200, Math.min(playerTime, 2300));
-  const target = pace + Math.random() * 350;
+  const choices = state.legal.length;
+  const tactical = state.legal.filter(move => move.promotion || pieceAtSnapshot(state.game, move.to)).length;
+  const complexity = Math.max(0, choices - 22) * 16 + tactical * 65 + (state.game.status === "CHECK" ? 220 : 0);
+  const pace = Math.max(1200, Math.min(playerTime, 2300)) + Math.min(750, complexity);
+  const target = (choices === 1 ? 750 : pace) + Math.random() * 350;
   // Ease out the extra wait as the engine approaches the last 20 seconds.
   return Math.min(target, Math.max(0, (remaining - 20000) / 15));
 }
@@ -860,10 +917,23 @@ async function askStockfish(forHint = false, minimumTime = 0) {
       void updateComputer("move", move);
     }
   } catch {
-    computer.failure = "Stockfish is unavailable. Check your connection and retry.";
+    if (state.game !== game || state.busy) return;
+    if (!forHint && computer.clockRunning) {
+      computer.searching = false;
+      void updateComputer("pause-engine");
+    } else {
+      computer.failure = "Stockfish is unavailable. Retry to continue.";
+    }
   } finally {
     computer.searching = false;
-    render();
+    // Hints must not replace a square that currently owns a drag or keyboard focus.
+    renderComputer();
+    renderStatus();
+    renderPlayers();
+    if (forHint && computer.hint && state.reviewPly === null) {
+      boardSquare(computer.hint.from)?.classList.add("hint");
+      boardSquare(computer.hint.to)?.classList.add("hint");
+    }
   }
 }
 
@@ -890,9 +960,21 @@ async function updateComputer(type, move, settings) {
     } else {
       const id = state.game?.gameId || sessionStorage.getItem(COMPUTER_GAME_KEY);
       if (!id) return window.location.replace("./#computer");
-      snapshot = await api("/" + encodeURIComponent(id), type ? {
-        method: "POST", body: JSON.stringify({ type, move, revision: computer.revision })
-      } : {});
+      const path = "/" + encodeURIComponent(id);
+      if (!type) snapshot = await readPosition(path);
+      else {
+        const action = { method: "POST", body: JSON.stringify({ type, move, revision: computer.revision }) };
+        try {
+          snapshot = await api(path, action);
+        } catch (error) {
+          if (!transient(error)) throw error;
+          showFeedback("Checking whether the move arrived…", "notice");
+          snapshot = await readPosition(path);
+          // A revision can be applied only once, even if the first request arrives late.
+          if (snapshot.revision === computer.revision) snapshot = await api(path, action);
+        }
+      }
+      showFeedback();
     }
     const { game, moves, legal, clock, revision } = snapshot;
     Object.assign(computer, snapshot.settings, { revision });
@@ -900,6 +982,7 @@ async function updateComputer(type, move, settings) {
     if (!state.game) state.flipped = color === "BLACK";
     state.names[color] = colorName(color);
     state.names[otherColor(color)] = "Stockfish · " + levels[level - 1].name;
+    computer.clockRunning = Boolean(clock?.startedAt);
     updateClocks(clock, game.activeColor);
     const received = performance.now();
     const budget = clock?.startedAt ? clock[game.activeColor.toLowerCase()] : Infinity;
@@ -910,17 +993,27 @@ async function updateComputer(type, move, settings) {
       computer.deadline = setTimeout(() => void updateComputer(), remaining + 50);
     }
     if (terminal()) computer.engine.stop();
-    else if (game.activeColor !== color) void askStockfish(false, replyTime(playerTime, remaining));
-    else computer.turnStarted = performance.now();
+    else if (game.activeColor === color) computer.turnStarted = performance.now();
+    else if (type === "pause-engine" && !computer.clockRunning) {
+      computer.failure = "Stockfish is unavailable. Clock paused. Retry to continue.";
+      renderComputer();
+      renderPlayers();
+      renderStatus();
+    } else {
+      const retrying = clock && !computer.clockRunning && game.moveCount > 0;
+      void askStockfish(false, retrying ? 0 : replyTime(playerTime, remaining));
+    }
   } catch (error) {
     state.busy = false;
     state.error = true;
     if (error.status === 404) {
-      sessionStorage.removeItem(COMPUTER_GAME_KEY);
-      window.location.replace("./#computer");
+      try { sessionStorage.removeItem(COMPUTER_GAME_KEY); } catch {}
+      window.location.replace("./#computer-expired");
       return;
     }
-    computer.failure = error.message;
+    showFeedback();
+    computer.failure = transient(error) ? "Connection lost. Retry to sync the board." : error.message;
+    if (computer.clockRunning) computer.failure += " The clock may still be running.";
     render();
   }
 }
@@ -1060,6 +1153,9 @@ async function receiveRoom(message, invite) {
 async function syncRoom(message, invite) {
   const first = room.color === null;
   const changed = message.revision !== room.revision;
+  const samePresence = room.connection === "connected" &&
+    room.opponentJoined === message.opponentJoined && room.opponentConnected === message.opponentConnected;
+  const reconnected = room.connection === "reconnecting";
   room.connection = "connected";
   room.color = message.color;
   room.opponentJoined = message.opponentJoined;
@@ -1083,15 +1179,24 @@ async function syncRoom(message, invite) {
   const names = { WHITE: message.whiteName || "", BLACK: message.blackName || "" };
   if (first || players.some(({ color }) => names[color] !== state.names[color])) {
     state.names = names;
-    for (const { color, name } of players) name.value = names[color];
+    for (const { color, name } of players) {
+      if (first || color !== room.color || !$("#name-panel").open) name.value = names[color];
+    }
   }
 
+  // A name change or rematch offer carries the same position. Preserve pointer capture.
+  if (!changed && samePresence) {
+    renderPlayers();
+    renderResult();
+    return;
+  }
   if (changed || !room.opponentConnected) {
     clearSelection();
     if (elements.promotion.open) elements.promotion.close();
   }
   if (!room.opponentConnected) cancelPremove();
   if (!await applyGame(message.game, message.history, message.legalMoves, changed && !first)) return;
+  if (reconnected && !terminal()) showFeedback("Reconnected. Board updated.", "notice", 2400);
   if (state.premove && canMove()) {
     const queued = state.premove;
     cancelPremove();
@@ -1184,6 +1289,7 @@ function handleBoardKey(event) {
 
 function activateSquare(square, dragged = false) {
   const premoving = canPremove();
+  if (state.error) return;
   if (!premoving && !canMove()) {
     if (!state.busy) showFeedback(state.reviewPly !== null ? "Exit review to return to the game."
       : terminal() ? "Game over. Open Game result for a rematch or review."
@@ -1199,6 +1305,7 @@ function activateSquare(square, dragged = false) {
     return;
   }
   if (!dragged && piece?.color === color) {
+    showFeedback();
     if (computer) computer.hint = null;
     state.selected = square;
     state.destination = null;
@@ -1214,7 +1321,11 @@ function activateSquare(square, dragged = false) {
     ? (promotes ? Object.keys(PROMOTIONS).map((promotion) => ({ from, to, promotion })) : [{ from, to }])
     : state.legal.filter((move) => move.from === from && move.to === to);
   if (!moves.length) {
-    showFeedback("That move is not legal from " + from + " to " + to + ".", "error", 4800);
+    const target = boardSquare(to);
+    target?.classList.add("illegal-target");
+    setTimeout(() => target?.classList.remove("illegal-target"), 850);
+    const explanation = state.game.status === "CHECK" ? " Protect your king." : " Choose a highlighted square.";
+    showFeedback(from + " → " + to + " is not legal." + explanation, "error", 3600);
     return;
   }
   const choose = (move) => {
@@ -1340,6 +1451,9 @@ $("#name-form").addEventListener("submit", (event) => {
   }
 });
 
+elements.board.addEventListener("pointerdown", () => {
+  if (!state.busy) state.cancelAnimation?.();
+});
 const resetDrag = setupDrag(elements.board, from => {
   if (state.selected !== from) activateSquare(from);
   return boardSquare(from);
