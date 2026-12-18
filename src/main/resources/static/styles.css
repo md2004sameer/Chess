@@ -88,7 +88,9 @@ button.square:hover:not([aria-disabled="true"]) { filter: brightness(1.06); }
 .white-piece { fill: #fffcf1; color: #232823; }
 .black-piece { fill: #292e2b; color: #d3d9ce; }
 .square .piece { position: relative; width: 96%; height: 96%; filter: drop-shadow(0 1px 0 #0002); }
-.piece-animation { position: fixed; z-index: 1100; will-change: transform; }
+.square:has(.piece-animation) { z-index: 4; }
+.square:has(.piece-animation[data-type="KING"]) { z-index: 5; }
+.square .piece.piece-animation { z-index: 3; will-change: transform; }
 .move-dot, .move-ring { position: absolute; z-index: 2; border-radius: 50%; pointer-events: none; }
 .move-dot { width: 24%; aspect-ratio: 1; background: #142a1b58; }
 .move-ring { inset: 2%; border: clamp(3px, .85cqw, 7px) solid #142a1b58; }
@@ -271,7 +273,7 @@ svg.piece-library { position: absolute; height: 0; width: 0; overflow: hidden; }
   height: 99%;
   filter: drop-shadow(0 1px .5px #fff4) drop-shadow(0 2px 1.3px #18201444);
 }
-.square:has(.piece:is([data-set="wooden"], [data-set="glass"]))::after {
+.square:has(.piece:is([data-set="wooden"], [data-set="glass"])):not(:has(.piece-animation))::after {
   content: "";
   position: absolute;
   width: 91%;
@@ -302,7 +304,6 @@ svg.piece-library { position: absolute; height: 0; width: 0; overflow: hidden; }
 .square.drag-source .piece, .square.drag-source::after { opacity: .16; }
 .square.drop-target { box-shadow: inset 0 0 0 4px #1b332ba3; }
 .square .piece.capture-overlay { position: absolute; inset: 0; margin: auto; }
-.square .piece.placed-piece { position: absolute; inset: 0; z-index: 3; }
 @media (prefers-reduced-motion: no-preference) {
   :root:not([data-speed="off"]) .square.selected:not(.drag-source) .chess-piece {
     transform: translateY(-4%) scale(1.035);
@@ -316,14 +317,6 @@ svg.piece-library { position: absolute; height: 0; width: 0; overflow: hidden; }
 #retry-local { display: flex; margin: 0 auto; color: var(--accent); }
 .feedback.error { color: var(--danger); }
 .square.illegal-target { box-shadow: inset 0 0 0 4px #c03e31; }
-.square.confirmed { box-shadow: inset 0 0 0 3px #fff9; }
-@media (prefers-reduced-motion: no-preference) {
-  :root:not([data-speed="off"]) .square.confirmed { animation: confirm-square .75s ease-out both; }
-  @keyframes confirm-square {
-    from { box-shadow: inset 0 0 0 3px #ffffffe6; }
-    to { box-shadow: inset 0 0 0 3px #fff0; }
-  }
-}
 
 /* On short, wide displays keep both players and the actions beside the board. */
 @media (orientation: landscape) and (max-height: 600px) {

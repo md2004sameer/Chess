@@ -218,3 +218,57 @@ test("a timeout draw is shown and exported as a draw", async ({ page }) => {
   for await (const chunk of await (await download).createReadStream()) pgn += chunk;
   expect(pgn).toContain('[Result "1/2-1/2"]');
 });
+
+test("moves keep the board, pieces and turn indicator visible through confirmation", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await page.goto(practice);
+  await expect(page.locator("#turn-pill")).toHaveText("Your move");
+  await page.evaluate(() => {
+    const board = document.querySelector("#board");
+    const observe = () => {
+      if (!document.querySelector(".player-state:not(:empty)")) window.turnDisappeared = true;
+      if (board.querySelector(".confirmed")) window.flashed = true;
+    };
+    new MutationObserver(observe).observe(document.querySelector(".board-column"), {
+      childList: true, subtree: true, attributeFilter: ["class"]
+    });
+    window.grid = [...board.children];
+    window.icons = [...board.querySelectorAll(".chess-piece")];
+    window.pawn = board.querySelector('[data-square="e2"] .chess-piece');
+  });
+  await play(page, "e2e4");
+  await expect(page.locator(".move-cell")).toHaveCount(2, { timeout: 10000 });
+  await expect(page.locator(".piece-animation")).toHaveCount(0);
+  await expect(page.locator(".last-move")).toHaveCount(2);
+  expect(await page.evaluate(() => ({
+    stableGrid: window.grid.every((square, i) => document.querySelector("#board").children[i] === square),
+    stablePieces: window.icons.every(icon => icon.isConnected),
+    pawnLanded: window.pawn === document.querySelector('[data-square="e4"] .chess-piece'),
+    blink: Boolean(window.flashed || window.turnDisappeared)
+  }))).toEqual({ stableGrid: true, stablePieces: true, pawnLanded: true, blink: false });
+});
+
+test("a dropped capture stays on its square while waiting for the server", async ({ page }) => {
+  await page.goto("/play.html");
+  await play(page, "e2e4");
+  await expect(page.locator(".move-cell")).toHaveCount(1);
+  await play(page, "d7d5");
+  await expect(page.locator(".move-cell")).toHaveCount(2);
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  await page.route("**/moves", async route => { await gate; await route.continue(); }, { times: 1 });
+  const pawn = await square(page, "e4").locator(".chess-piece").elementHandle();
+  try {
+    await square(page, "e4").dragTo(square(page, "d5"));
+    await expect(page.locator("#board")).toHaveAttribute("aria-busy", "true");
+    await expect(square(page, "e4").locator(".piece")).toHaveCount(0);
+    await expect(square(page, "d5").locator(".piece")).toHaveCount(1);
+    expect(await pawn.evaluate(icon => icon.parentElement?.dataset.square)).toBe("d5");
+  } finally {
+    release();
+  }
+  await expect(page.locator(".move-cell").last()).toHaveText("exd5");
+  expect(await pawn.evaluate(icon => icon.parentElement?.dataset.square)).toBe("d5");
+  await expect(square(page, "d5").locator(".white-piece")).toBeVisible();
+});

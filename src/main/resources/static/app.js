@@ -232,6 +232,38 @@ function renderStatus() {
   $("#show-result").hidden = !terminal() || reviewing;
 }
 
+// Keep the grid and its SVGs connected across selections, server updates and moves.
+function createSquare(square, row, col, displayRow, displayCol) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "square " + ((row + col) % 2 === 0 ? "light" : "dark");
+  button.dataset.square = square;
+  if (displayRow === 7) addBoardElement(button, "coordinate file-coordinate", square[0]);
+  if (displayCol === 0) addBoardElement(button, "coordinate rank-coordinate", square[1]);
+  return button;
+}
+
+function moveIcon({ from, to }) {
+  const icon = boardSquare(from)?.querySelector(".chess-piece");
+  const destination = boardSquare(to);
+  if (!icon || !destination) return;
+  destination.querySelector(".chess-piece")?.remove();
+  if (destination.moveBefore) destination.moveBefore(icon, null);
+  else destination.append(icon);
+}
+
+function syncPiece(button, piece) {
+  const icon = button.querySelector(".chess-piece");
+  if (icon && piece && icon.dataset.type === piece.type &&
+      icon.classList.contains(piece.color === "WHITE" ? "white-piece" : "black-piece")) return;
+  icon?.remove();
+  if (piece) {
+    const next = pieceIcon(piece.type, piece.color);
+    next.classList.add("chess-piece");
+    button.append(next);
+  }
+}
+
 function renderBoard() {
   state.cancelAnimation?.();
   resetDrag();
@@ -251,7 +283,11 @@ function renderBoard() {
   const check = position.status === "CHECK" || position.status === "CHECKMATE";
   const orientationStart = state.flipped ? "h1" : "a8";
   const interactive = canMove() || canPremove();
-  const board = document.createDocumentFragment();
+  const rebuild = elements.board.firstElementChild?.dataset.square !== orientationStart;
+  const grid = rebuild ? document.createDocumentFragment() : null;
+  // Keep a drop at the release point through every render while awaiting confirmation.
+  const drop = state.drop?.game === position && state.reviewPly === null ? state.drop : null;
+  if (drop && !rebuild) moveIcon(drop);
 
   for (let displayRow = 0; displayRow < 8; displayRow++) {
     for (let displayCol = 0; displayCol < 8; displayCol++) {
@@ -260,10 +296,9 @@ function renderBoard() {
       const square = squareAt(row, col);
       const piece = position.board[row][col];
       const checkedKing = check && piece?.type === "KING" && piece.color === position.activeColor;
-      const button = document.createElement("button");
-      button.type = "button";
-      button.className = "square " + ((row + col) % 2 === 0 ? "light" : "dark");
-      button.dataset.square = square;
+      const button = rebuild ? createSquare(square, row, col, displayRow, displayCol)
+        : elements.board.children[displayRow * 8 + displayCol];
+      if (grid) grid.append(button);
       button.tabIndex = (state.focus || orientationStart) === square ? 0 : -1;
       const description = piece ? colorName(piece.color) + " " + piece.type.toLowerCase() + " on " + square : "Empty square " + square;
       const checkLabel = checkedKing ? (position.status === "CHECKMATE" ? ", checkmated" : ", in check") : "";
@@ -272,6 +307,8 @@ function renderBoard() {
       button.setAttribute("aria-disabled", String(!interactive));
       if (piece?.color === (interactive ? pickedColor() : null)) {
         button.setAttribute("aria-pressed", String(square === selection));
+      } else {
+        button.removeAttribute("aria-pressed");
       }
       const hint = state.reviewPly === null && computer?.hint;
       button.classList.toggle("hint", square === hint?.from || square === hint?.to);
@@ -279,27 +316,17 @@ function renderBoard() {
       button.classList.toggle("last-move", square === lastMove?.from || square === lastMove?.to);
       button.classList.toggle("in-check", checkedKing);
       button.classList.toggle("premove-square", square === state.premove?.from || square === state.premove?.to);
-      if (target) addBoardElement(button, piece ? "move-ring" : "move-dot");
-      if (piece) {
-        const icon = pieceIcon(piece.type, piece.color);
-        icon.classList.add("chess-piece");
-        button.append(icon);
+      const marker = button.querySelector(".move-ring, .move-dot");
+      const kind = target ? (piece ? "move-ring" : "move-dot") : null;
+      if (marker?.className !== kind) {
+        marker?.remove();
+        if (kind) addBoardElement(button, kind);
       }
-      if (displayRow === 7) addBoardElement(button, "coordinate file-coordinate", square[0]);
-      if (displayCol === 0) addBoardElement(button, "coordinate rank-coordinate", square[1]);
-      board.append(button);
+      const visible = square === drop?.from ? null : square === drop?.to ? pieceAtSnapshot(position, drop.from) : piece;
+      syncPiece(button, visible);
     }
   }
-  elements.board.replaceChildren(board);
-  // Keep a dropped piece under the release point while the server confirms it.
-  if (state.drop && state.game === state.drop.game && state.reviewPly === null) {
-    const { from, to } = state.drop;
-    const source = boardSquare(from);
-    const placed = source.querySelector(".chess-piece").cloneNode(true);
-    placed.classList.add("placed-piece");
-    source.classList.add("drag-source");
-    boardSquare(to).append(placed);
-  }
+  if (grid) elements.board.replaceChildren(grid);
   if (boardFocused) boardSquare(state.focus || orientationStart)?.focus({ preventScroll: true });
 }
 
@@ -330,7 +357,7 @@ function materialBalance(position) {
 function renderPlayers() {
   const position = viewPosition();
   const balance = materialBalance(position);
-  const activeColor = !state.error && !state.busy && state.reviewPly === null && !terminal() && !roomNotice() ? state.game?.activeColor : null;
+  const activeColor = !state.error && state.reviewPly === null && !terminal() && !roomNotice() ? state.game?.activeColor : null;
   const checkColor = position && ["CHECK", "CHECKMATE"].includes(position.status) ? position.activeColor : null;
   for (const { color, strip, indicator } of players) {
     const name = state.names[color] || colorName(color);
@@ -365,6 +392,9 @@ function renderCaptures(tray, captures, color, advantage) {
   for (const piece of captures) {
     if (piece.color === victim) counts.set(piece.type, (counts.get(piece.type) || 0) + 1);
   }
+  const key = CAPTURE_ORDER.map(type => counts.get(type) || 0).join(",") + "/" + Math.max(0, advantage);
+  if (tray.dataset.captures === key) return;
+  tray.dataset.captures = key;
   tray.replaceChildren();
   tray.hidden = !counts.size && advantage <= 0;
   if (tray.hidden) return;
@@ -575,16 +605,15 @@ async function animateConfirmedMove(move, previousGame, nextGame, committed) {
   const overlayPieces = [];
   let cleaned = false;
 
-  const finish = (cancel = false) => {
+  const finish = () => {
     if (cleaned) return;
     cleaned = true;
-    if (cancel) animations.forEach((animation) => animation.cancel());
-    cleanup.forEach((restore) => restore());
-    overlayPieces.forEach((piece) => piece.remove());
-    if (state.cancelAnimation === cancelAnimation) state.cancelAnimation = null;
+    animations.forEach(animation => animation.cancel());
+    cleanup.forEach(restore => restore());
+    overlayPieces.forEach(piece => piece.remove());
+    if (state.cancelAnimation === finish) state.cancelAnimation = null;
   };
-  const cancelAnimation = () => finish(true);
-  state.cancelAnimation = cancelAnimation;
+  state.cancelAnimation = finish;
 
   const scale = animationScale();
   if (!scale) return finish();
@@ -598,55 +627,44 @@ async function animateConfirmedMove(move, previousGame, nextGame, committed) {
 
   for (const motion of motions) {
     if (dropped && motion === move) continue;
-    const sourceSquare = elements.board.querySelector(`[data-square="${motion.from}"]`);
-    const targetSquare = elements.board.querySelector(`[data-square="${motion.to}"]`);
-    const sourcePiece = (committed ? targetSquare : sourceSquare)?.querySelector(".chess-piece");
-    if (!sourceSquare || !targetSquare || !sourcePiece) continue;
-    const pieceRect = sourcePiece.getBoundingClientRect();
-    const sourceRect = sourceSquare.getBoundingClientRect();
-    const targetRect = targetSquare.getBoundingClientRect();
-    const width = pieceRect.width || sourceRect.width * 0.8;
-    const height = pieceRect.height || sourceRect.height * 0.8;
-    const startX = sourceRect.left + sourceRect.width / 2 - width / 2;
-    const startY = sourceRect.top + sourceRect.height / 2 - height / 2;
-    const endX = targetRect.left + targetRect.width / 2 - width / 2;
-    const endY = targetRect.top + targetRect.height / 2 - height / 2;
-    const animatedPiece = committed && motion.promotion
-      ? pieceIcon("PAWN", previousGame.activeColor) : sourcePiece.cloneNode(true);
-    if (rookMove && motion === move) animatedPiece.style.zIndex = "1101";
-    animatedPiece.classList.add("piece-animation");
-    animatedPiece.style.width = `${width}px`;
-    animatedPiece.style.height = `${height}px`;
-    animatedPiece.style.left = "0";
-    animatedPiece.style.top = "0";
-    animatedPiece.style.transform = `translate3d(${startX}px, ${startY}px, 0)`;
-    document.body.append(animatedPiece);
-    overlayPieces.push(animatedPiece);
+    const source = boardSquare(motion.from);
+    const target = boardSquare(motion.to);
+    const icon = (committed ? target : source)?.querySelector(".chess-piece");
+    if (!source || !target || !icon?.animate) continue;
 
-    const oldVisibility = sourcePiece.style.visibility;
-    sourcePiece.style.visibility = "hidden";
-    cleanup.push(() => { sourcePiece.style.visibility = oldVisibility; });
-
-    if (typeof animatedPiece.animate === "function") {
-      const frames = [{ transform: `translate3d(${startX}px, ${startY}px, 0)` }];
-      if (paced || rookMove) {
-        const midX = (startX + endX) / 2;
-        const lift = rookMove ? (motion === move ? .24 : -.08) : .045;
-        const midY = (startY + endY) / 2 - height * lift;
-        frames.push({ transform: `translate3d(${midX}px, ${midY}px, 0) scale(1.055)` });
-      }
-      frames.push({ transform: `translate3d(${endX}px, ${endY}px, 0)` });
-      animations.push(animatedPiece.animate(frames, {
-        duration,
-        easing: "cubic-bezier(.34, .06, .3, 1)",
-        fill: "forwards"
-      }));
-    } else {
-      animatedPiece.style.transform = `translate3d(${endX}px, ${endY}px, 0)`;
+    // Animate the real SVG relative to its square. Opponent moves are already
+    // playable at their destination, so those start one move behind the board.
+    const start = source.getBoundingClientRect();
+    const end = target.getBoundingClientRect();
+    const dx = end.left - start.left;
+    const dy = end.top - start.top;
+    const from = committed ? -1 : 0;
+    const translate = (progress, lift = 0) =>
+      `translate3d(${dx * progress}px, ${dy * progress - start.height * lift}px, 0)`;
+    let moving = icon;
+    if (committed && motion.promotion) {
+      moving = pieceIcon("PAWN", previousGame.activeColor);
+      moving.classList.add("capture-overlay");
+      target.append(moving);
+      overlayPieces.push(moving);
+      icon.style.visibility = "hidden";
+      cleanup.push(() => { icon.style.visibility = ""; });
     }
+    moving.classList.add("piece-animation");
+    cleanup.push(() => moving.classList.remove("piece-animation"));
+    const frames = [{ transform: translate(from) }];
+    if (paced || rookMove) {
+      const lift = rookMove ? (motion === move ? .24 : -.08) : .045;
+      frames.push({ transform: translate(from + .5, lift) + " scale(1.055)" });
+    }
+    frames.push({ transform: translate(from + 1) });
+    animations.push(moving.animate(frames, {
+      duration, easing: "cubic-bezier(.34, .06, .3, 1)", fill: "both"
+    }));
   }
 
   for (const squareName of captures) {
+    if (dropped && squareName === move.to) continue;
     const square = boardSquare(squareName);
     let victim = square?.querySelector(".chess-piece");
     if (committed && square) {
@@ -776,6 +794,12 @@ async function applyGame(game, moves, legal, announce = false) {
     await animateConfirmedMove(moves.at(-1), previous, game, false).catch(() => state.cancelAnimation?.());
   }
   if (generation !== state.generation) return false;
+  const last = moves.at(-1);
+  if (advanced && last && state.reviewPly === null) {
+    moveIcon(last);
+    const rook = castleRookMove(last, previous);
+    if (rook) moveIcon(rook);
+  }
   state.game = game;
   try {
     rememberGame(game, (room || computer)?.color, terminal(), computer?.level);
@@ -788,12 +812,6 @@ async function applyGame(game, moves, legal, announce = false) {
   if (advanced && announce) announceMove(previous, game);
   if (!sameGame || terminal()) cancelPremove();
   render();
-  const last = moves.at(-1);
-  if (advanced && announce && state.reviewPly === null) {
-    const destination = boardSquare(last.to);
-    destination?.classList.add("confirmed");
-    setTimeout(() => destination?.classList.remove("confirmed"), 750);
-  }
   if (interactive) {
     void animateConfirmedMove(last, previous, game, true).catch(() => state.cancelAnimation?.());
   } else if (animate && last?.promotion && state.reviewPly === null) {
