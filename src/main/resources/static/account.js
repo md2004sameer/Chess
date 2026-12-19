@@ -12,28 +12,51 @@ const password = $("#password");
 const username = $("#username");
 const error = $("#account-error");
 let player = null;
-let registering = false;
+const email = $("#email");
+const note = $("#account-note");
+const labels = { login: "Sign in", signup: "Create account", forgot: "Send reset link",
+  resend: "Resend verification", verify: "Verify email", reset: "Reset password" };
+let mode = "login";
+let google = false;
+let linkToken = null;
 
-function showForm(create) {
-  registering = create;
+function showForm(next, message = "") {
+  mode = next;
   error.textContent = "";
+  const identity = mode === "login" || mode === "signup";
+  const signup = mode === "signup";
+  const signedIn = player && mode === "login";
+  for (const [input, visible] of [[username, identity], [password, identity || mode === "reset"],
+    [email, signup || mode === "forgot" || mode === "resend"]]) {
+    input.disabled = input.hidden = $('label[for="' + input.id + '"]').hidden = !visible;
+  }
+  username.maxLength = signup ? 24 : 254;
+  $('label[for="username"]').textContent = signup ? "Username" : "Username or email";
+  $('label[for="password"]').textContent = mode === "reset" ? "New password" : "Password";
   password.value = "";
-  password.autocomplete = create ? "new-password" : "current-password";
-  password.minLength = create ? 15 : 1;
-  $("#account-hint").hidden = !create;
-  form.hidden = Boolean(player);
-  logout.hidden = !player;
-  submit.textContent = create ? "Create account" : "Sign in";
-  $("#account-title").textContent = player || submit.textContent;
-  $("#account-note").textContent = player
-    ? "Your latest local and computer games are available while the server is running, for up to 24 hours of inactivity."
-    : "Pick up your latest games on another device. You can always play as a guest.";
-  toggle.textContent = create ? "Sign in instead" : "Create account";
+  password.autocomplete = mode === "login" ? "current-password" : "new-password";
+  password.minLength = mode === "login" ? 1 : 6;
+  $("#account-hint").hidden = !signup;
+  $("#forgot").hidden = mode !== "login";
+  $("#resend").hidden = mode !== "login";
+  $("#google-login").hidden = !identity || !google;
+  form.hidden = Boolean(signedIn);
+  logout.hidden = $("#my-profile").hidden = !signedIn;
+  submit.textContent = labels[mode];
+  $("#account-title").textContent = signedIn ? player : labels[mode];
+  note.textContent = message || (signedIn ? "View your profile, edit your details or manage your account."
+    : mode === "signup" ? "We’ll send a verification link to your email."
+    : mode === "reset" ? "Choose a new password of at least 6 characters."
+    : mode === "verify" ? "Confirm this email for your Square One account."
+    : identity ? "Resume your games on another device, or keep playing as a guest."
+    : "Enter the email address on your account.");
+  toggle.textContent = mode === "login" ? "Create account" : "Back to sign in";
 }
 
-async function post(path, body, headers) {
-  const response = await secureFetch("api/auth/" + path, {
-    method: "POST", body, headers, signal: AbortSignal.timeout(15000)
+async function post(path, body, browser = false) {
+  const response = await secureFetch((browser ? "api/auth/" : "api/v1/auth/") + path, {
+    method: "POST", body: browser ? body : JSON.stringify(body),
+    headers: browser ? {} : { "Content-Type": "application/json" }, signal: AbortSignal.timeout(20000)
   });
   if (!response.ok) {
     const data = await response.json().catch(() => null);
@@ -55,12 +78,13 @@ async function restoreBoard(path, key, account) {
 
 export function setupAccount(refreshLinks) {
   async function refresh() {
-    const { username: account } = await session(true);
+    const { username: account, google: enabled } = await session(true);
+    google = enabled;
     const name = $("#host-name");
     if (!name.value || name.value === player) name.value = account || "";
     player = account;
     button.textContent = player || "Sign in";
-    if (dialog.open) showForm(false);
+    if (dialog.open && mode === "login") showForm("login");
     try {
       const previous = sessionStorage.getItem("square-one.account");
       if (previous && previous !== player) {
@@ -88,15 +112,29 @@ export function setupAccount(refreshLinks) {
     submit.disabled = toggle.disabled = logout.disabled = button.disabled = true;
     error.textContent = "";
     try {
+      if (mode === "verify" || mode === "reset") {
+        const verify = mode === "verify";
+        if (!await post(verify ? "verify-email" : "reset-password", { token: linkToken, newPassword: password.value })) return;
+        linkToken = null;
+        await refresh();
+        showForm("login", verify ? "Email verified. You can sign in now." : "Password updated. Sign in again.");
+        return;
+      }
       if (player) {
-        if (!await post("logout")) return;
+        if (!await post("logout", undefined, true)) return;
+      } else if (mode === "forgot" || mode === "resend") {
+        const path = mode === "forgot" ? "forgot-password" : "resend-verification";
+        if (await post(path, { email: email.value })) showForm("login", "If eligible, you’ll receive an email with a link.");
+        return;
       } else {
         const credentials = { username: username.value.trim(), password: password.value };
-        if (registering) {
-          if (!await post("register", JSON.stringify(credentials), { "Content-Type": "application/json" })) return;
-          showForm(false);
+        if (mode === "signup") {
+          if (await post("signup", { ...credentials, email: email.value })) {
+            showForm("login", "Check your email and verify your address before signing in.");
+          }
+          return;
         }
-        if (!await post("login", new URLSearchParams(credentials))) return;
+        if (!await post("login", new URLSearchParams(credentials), true)) return;
       }
       await refresh();
       dialog.close();
@@ -108,13 +146,38 @@ export function setupAccount(refreshLinks) {
   }
 
   button.addEventListener("click", () => {
-    showForm(false);
+    showForm("login");
     dialog.showModal();
-    (player ? logout : username).focus();
+    (player ? $("#my-profile") : username).focus();
   });
-  dialog.addEventListener("close", () => form.reset());
-  toggle.addEventListener("click", () => { showForm(!registering); username.focus(); });
+  dialog.addEventListener("close", () => { form.reset(); linkToken = null; });
+  toggle.addEventListener("click", () => {
+    showForm(mode === "login" ? "signup" : "login");
+    (mode === "signup" ? email : username).focus();
+  });
+  for (const action of ["forgot", "resend"]) {
+    $("#" + action).addEventListener("click", () => {
+      if (username.value.includes("@")) email.value = username.value;
+      showForm(action);
+      email.focus();
+    });
+  }
   form.addEventListener("submit", changeAccount);
   logout.addEventListener("click", changeAccount);
-  window.addEventListener("pageshow", () => refresh().catch(() => {}));
+  async function enter() {
+    const params = new URLSearchParams(location.hash.slice(1));
+    const incoming = ["verify", "reset", "signin", "google-error"].find(key => params.has(key));
+    if (incoming) {
+      linkToken = params.get(incoming);
+      history.replaceState(null, "", location.pathname);
+    }
+    try { await refresh(); } catch { /* Guest boards remain available. */ }
+    if (incoming) {
+      showForm(incoming === "verify" || incoming === "reset" ? incoming : "login");
+      if (incoming === "google-error") error.textContent = "Google sign-in failed. If you already have an account, use its password.";
+      if (!dialog.open) dialog.showModal();
+    }
+  }
+  window.addEventListener("hashchange", enter);
+  window.addEventListener("pageshow", enter);
 }

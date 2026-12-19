@@ -43,6 +43,7 @@
       <img src="knight.svg" alt="" width="32" height="32">
       <span>square<span class="brand-accent">one</span></span>
     </a>
+    <a class="header-action" href="profile.html">Players</a>
     <button id="account" type="button" class="header-action" aria-haspopup="dialog">Sign in</button>
     <button id="theme" type="button" aria-label="Dark mode" aria-pressed="false">
       <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -98,15 +99,23 @@
     <h2 id="account-title">Sign in</h2>
     <p id="account-note">Pick up your latest games on another device. You can always play as a guest.</p>
     <form id="account-form" method="post">
-      <label for="username">Username</label>
+      <label for="email" hidden>Email</label>
+      <input id="email" type="email" autocomplete="email" maxlength="254" hidden disabled required>
+      <label for="username">Username or email</label>
       <input id="username" name="username" required autocomplete="username" autocapitalize="none"
-             spellcheck="false" maxlength="24" pattern="[a-zA-Z0-9_]{3,24}" title="3–24 letters, numbers or underscores">
+             spellcheck="false" maxlength="254">
       <label for="password">Password</label>
       <input id="password" name="password" type="password" required autocomplete="current-password" maxlength="128">
-      <p id="account-hint" hidden>Use 3–24 letters, numbers or underscores for your username and at least 15 characters for your password.</p>
+      <p id="account-hint" hidden>Use 3–24 letters, numbers or underscores for your username. Passwords need at least 6 characters and at most 72 UTF-8 bytes.</p>
       <button class="button button-primary" id="account-submit" type="submit">Sign in</button>
-      <button class="text-button" id="account-switch" type="button">Create account</button>
+      <div class="account-links">
+        <button class="text-button" id="account-switch" type="button">Create account</button>
+        <button class="text-button" id="forgot" type="button">Forgot password?</button>
+      </div>
+      <button class="text-button" id="resend" type="button" hidden>Resend verification</button>
+      <a id="google-login" class="button button-secondary" href="/oauth2/authorization/google" hidden>Continue with Google</a>
     </form>
+    <a class="button button-primary" href="profile.html?me" id="my-profile" hidden>My profile and settings</a>
     <button class="button button-secondary" id="sign-out" type="button" hidden>Sign out</button>
     <p id="account-error" class="join-error" role="alert"></p>
   </dialog>

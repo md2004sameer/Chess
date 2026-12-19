@@ -7,6 +7,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     services:
+      redis:
+        image: redis:8-alpine
+        ports: ['6379:6379']
+        options: --health-cmd "redis-cli ping" --health-interval 5s --health-timeout 3s --health-retries 10
       postgres:
         image: postgres:17
         env:
@@ -16,6 +20,7 @@ jobs:
         ports: ['5432:5432']
         options: --health-cmd "pg_isready -U chess" --health-interval 5s --health-timeout 5s --health-retries 10
     env:
+      CHESS_REDIS_URL: redis://127.0.0.1:6379
       CHESS_TEST_JDBC_URL: jdbc:postgresql://127.0.0.1:5432/chess
       CHESS_TEST_USER: chess
       CHESS_TEST_PASSWORD: local-test
@@ -31,7 +36,7 @@ jobs:
           cache: npm
       - run: npm ci
       - run: for file in src/main/resources/static/*.js; do node --check "$file" || exit 1; done
-      - run: PGPASSWORD="$CHESS_TEST_PASSWORD" psql -h 127.0.0.1 -U chess -d chess -v ON_ERROR_STOP=1 -f db/migrations/001_rooms.sql -f db/migrations/002_accounts.sql
+      - run: PGPASSWORD="$CHESS_TEST_PASSWORD" psql -h 127.0.0.1 -U chess -d chess -v ON_ERROR_STOP=1 -f db/migrations/001_rooms.sql -f db/migrations/002_accounts.sql -f db/migrations/003_identity.sql
       - run: ./gradlew test bootJar
       - run: npx playwright install --with-deps chromium firefox webkit
       - run: npm test

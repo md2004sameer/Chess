@@ -19,6 +19,11 @@ repositories {
 
 dependencies {
 	implementation 'com.zaxxer:HikariCP'
+	runtimeOnly 'com.h2database:h2'
+	implementation 'org.springframework.boot:spring-boot-starter-mail'
+	implementation 'org.springframework.boot:spring-boot-starter-oauth2-client'
+	implementation 'redis.clients:jedis'
+	implementation 'software.amazon.awssdk:s3:2.61.4'
 	runtimeOnly 'org.postgresql:postgresql'
 	implementation 'org.springframework.boot:spring-boot-starter-webmvc'
 	implementation 'org.springframework.boot:spring-boot-starter-websocket'
@@ -31,4 +36,11 @@ dependencies {
 tasks.named('test') {
 	useJUnitPlatform()
 	jvmArgs '-Xshare:off'
+}
+
+tasks.named('processResources') {
+	from('db/migrations') {
+		include '002_accounts.sql', '003_identity.sql'
+		into 'db'
+	}
 }

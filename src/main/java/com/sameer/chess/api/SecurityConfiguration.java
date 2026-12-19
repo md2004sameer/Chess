@@ -7,11 +7,15 @@ import org.springframework.boot.web.servlet.FilterRegistrationBean;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.HttpMethod;
-import org.springframework.security.authentication.InternalAuthenticationServiceException;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.security.oauth2.client.registration.ClientRegistrationRepository;
+import org.springframework.security.oauth2.core.oidc.user.OidcUser;
+import org.springframework.security.oauth2.client.authentication.OAuth2AuthenticationToken;
+import org.springframework.security.web.context.NullSecurityContextRepository;
 import org.springframework.security.config.Customizer;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.crypto.password.PasswordEncoder;
-import org.springframework.security.crypto.password.Pbkdf2PasswordEncoder;
+import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
 import org.springframework.security.web.csrf.CsrfException;
@@ -21,11 +25,10 @@ import org.springframework.security.web.header.writers.ReferrerPolicyHeaderWrite
 class SecurityConfiguration {
     @Bean
     PasswordEncoder passwords() {
-        return new Pbkdf2PasswordEncoder("", 16, 600_000,
-                Pbkdf2PasswordEncoder.SecretKeyFactoryAlgorithm.PBKDF2WithHmacSHA256);
+        return new BCryptPasswordEncoder(11);
     }
 
-    // Run the shared limiter once, including requests handled directly by the login filter.
+    // Run the shared limiter once inside the security filter chain.
     @Bean
     FilterRegistrationBean<TrafficLimits> trafficRegistration(TrafficLimits limits) {
         var registration = new FilterRegistrationBean<>(limits);
@@ -34,11 +37,35 @@ class SecurityConfiguration {
     }
 
     @Bean
-    SecurityFilterChain security(HttpSecurity http, TrafficLimits limits) {
+    SecurityFilterChain security(HttpSecurity http, TrafficLimits limits, LoginTokens tokens, AccountService accounts,
+                                 ObjectProvider<ClientRegistrationRepository> clients) {
+        if (clients.getIfAvailable() != null) {
+            http.oauth2Login(oauth -> oauth.loginPage("/")
+                    .successHandler((request, response, auth) -> {
+                        if (auth instanceof OAuth2AuthenticationToken oauthToken &&
+                                oauthToken.getAuthorizedClientRegistrationId().equals("google") &&
+                                auth.getPrincipal() instanceof OidcUser user && Boolean.TRUE.equals(user.getEmailVerified())) {
+                            try {
+                                AccountController.bind(request, response, accounts.google(user.getSubject(), user.getEmail()));
+                                response.sendRedirect("/");
+                                return;
+                            } catch (AccountProblem ignored) { }
+                        }
+                        response.sendRedirect("/#google-error");
+                    })
+                    .failureUrl("/#google-error"));
+        }
         return http
                 .cors(Customizer.withDefaults())
-                .csrf(Customizer.withDefaults())
+                .securityContext(context -> context.securityContextRepository(new NullSecurityContextRepository()))
+                .csrf(csrf -> csrf
+                        .ignoringRequestMatchers("/api/v1/auth/login", "/api/v1/auth/register", "/api/v1/auth/signup",
+                                "/api/v1/auth/verify-email", "/api/v1/auth/resend-verification",
+                                "/api/v1/auth/forgot-password", "/api/v1/auth/reset-password", "/api/v1/auth/refresh")
+                        .ignoringRequestMatchers(request -> request.getHeader("Authorization") != null
+                                && request.getHeader("Authorization").startsWith("Bearer ")))
                 .addFilterBefore(limits, UsernamePasswordAuthenticationFilter.class)
+                .addFilterBefore(new LoginFilter(tokens), UsernamePasswordAuthenticationFilter.class)
                 .requestCache(cache -> cache.disable())
                 .headers(headers -> headers
                         .referrerPolicy(policy -> policy.policy(ReferrerPolicy.SAME_ORIGIN))
@@ -50,22 +77,16 @@ class SecurityConfiguration {
                         .requestMatchers("/api/games/recent", "/api/computer/recent").authenticated()
                         .requestMatchers("/api/games", "/api/games/**", "/api/computer", "/api/computer/**").permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/auth/session").permitAll()
-                        .requestMatchers(HttpMethod.POST, "/api/auth/register").permitAll()
+                        .requestMatchers(HttpMethod.POST, "/api/auth/register", "/api/auth/login", "/api/auth/logout").permitAll()
+                        .requestMatchers("/api/v1/auth/logout", "/api/v1/users/me", "/api/v1/users/me/**").authenticated()
+                        .requestMatchers(HttpMethod.POST, "/api/v1/auth/*").permitAll()
+                        .requestMatchers(HttpMethod.GET, "/api/v1/users", "/api/v1/users/**").permitAll()
+                        .requestMatchers("/api/v1/users/**").authenticated()
                         .requestMatchers("/api/**").denyAll()
                         .requestMatchers(HttpMethod.GET, "/**").permitAll()
                         .requestMatchers(HttpMethod.HEAD, "/**").permitAll()
                         .anyRequest().denyAll())
-                .formLogin(login -> login.loginPage("/").loginProcessingUrl("/api/auth/login")
-                        .successHandler((request, response, auth) -> response.setStatus(204))
-                        .failureHandler((request, response, error) -> {
-                            if (error instanceof InternalAuthenticationServiceException) {
-                                reject(response, 503, "ACCOUNTS_UNAVAILABLE", "Accounts are temporarily unavailable.");
-                            } else {
-                                reject(response, 401, "INVALID_LOGIN", "Incorrect username or password.");
-                            }
-                        }))
-                .logout(logout -> logout.logoutUrl("/api/auth/logout")
-                        .logoutSuccessHandler((request, response, auth) -> response.setStatus(204)))
+                .logout(logout -> logout.disable())
                 .exceptionHandling(errors -> errors
                         .authenticationEntryPoint((request, response, error) ->
                                 reject(response, 401, "SIGN_IN_REQUIRED", "Sign in to continue."))
@@ -79,7 +100,7 @@ class SecurityConfiguration {
                 .build();
     }
 
-    private static void reject(HttpServletResponse response, int status, String code, String message) throws IOException {
+    static void reject(HttpServletResponse response, int status, String code, String message) throws IOException {
         response.setStatus(status);
         response.setContentType("application/json");
         response.getWriter().printf("{\"code\":\"%s\",\"message\":\"%s\"}", code, message);

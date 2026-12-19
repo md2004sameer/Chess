@@ -17,7 +17,7 @@ final class GameOwner {
 
     String current() {
         var principal = request.getUserPrincipal();
-        if (principal != null) return "account:" + principal.getName();
+        if (principal != null) return "account:" + request.getAttribute(LoginTokens.Player.class.getName());
         var session = request.getSession();
         synchronized (WebUtils.getSessionMutex(session)) {
             if (session.getAttribute(GUEST) == null) {
@@ -29,7 +29,7 @@ final class GameOwner {
 
     boolean owns(String owner) {
         var principal = request.getUserPrincipal();
-        if (principal != null && owner.equals("account:" + principal.getName())) return true;
+        if (principal != null && owner.equals(current())) return true;
         // Signing in rotates the session ID but keeps the guest's existing boards available.
         var session = request.getSession(false);
         return session != null && owner.equals(session.getAttribute(GUEST));

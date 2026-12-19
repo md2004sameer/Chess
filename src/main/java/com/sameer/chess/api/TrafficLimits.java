@@ -51,8 +51,13 @@ final class TrafficLimits extends OncePerRequestFilter {
             throws IOException, ServletException {
         String path = request.getServletPath();
         if (path.isEmpty()) path = request.getRequestURI().substring(request.getContextPath().length());
-        boolean credentials = request.getMethod().equals("POST")
-                && (path.equals("/api/auth/login") || path.equals("/api/auth/register"));
+        boolean credentials = switch (request.getMethod()) {
+            case "POST" -> path.equals("/api/auth/login") || path.equals("/api/auth/register")
+                    || path.startsWith("/api/v1/auth/") && !path.endsWith("/logout") && !path.endsWith("/refresh");
+            case "PATCH" -> path.equals("/api/v1/users/me/password") || path.equals("/api/v1/users/me/email");
+            case "DELETE" -> path.equals("/api/v1/users/me");
+            default -> false;
+        };
         boolean create = (path.equals("/api/games") || path.equals("/api/computer")) && request.getMethod().equals("POST");
         if ((path.startsWith("/api/") || path.equals("/ws/chess")) && !allow(request.getRemoteAddr(), create, credentials)) {
             response.setStatus(429);

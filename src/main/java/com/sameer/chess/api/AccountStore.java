@@ -1,29 +1,80 @@
 package com.sameer.chess.api;
 
+import com.zaxxer.hikari.HikariConfig;
+import com.zaxxer.hikari.HikariDataSource;
+import jakarta.annotation.PreDestroy;
 import java.io.IOException;
-import java.nio.file.FileAlreadyExistsException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
-import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.security.authentication.InternalAuthenticationServiceException;
-import org.springframework.security.core.userdetails.User;
-import org.springframework.security.core.userdetails.UserDetails;
-import org.springframework.security.core.userdetails.UserDetailsService;
-import org.springframework.security.core.userdetails.UsernameNotFoundException;
+import org.springframework.core.io.ClassPathResource;
 import org.springframework.stereotype.Service;
 
+/** PostgreSQL in production. Embedded H2 uses the same account schema for local play. */
 @Service
-final class AccountStore implements UserDetailsService {
-    private final Optional<PostgresRooms> database;
-    private final Path directory;
+final class AccountStore {
+    private final PostgresRooms postgres;
+    private final HikariDataSource local;
 
-    AccountStore(Optional<PostgresRooms> database, @Value("${app.rooms.directory}") String rooms) {
-        this.database = database;
-        this.directory = Path.of(rooms).resolve("accounts");
+    AccountStore(Optional<PostgresRooms> database, @Value("${app.rooms.directory}") String rooms)
+            throws IOException, SQLException {
+        postgres = database.orElse(null);
+        if (postgres != null) {
+            local = null;
+            try (var c = postgres.connection(); var check = c.createStatement()) {
+                check.execute("SELECT account_id FROM chess_accounts LIMIT 0");
+            }
+            return;
+        }
+        Path dir = Path.of(rooms).resolve("accounts").toAbsolutePath();
+        Files.createDirectories(dir);
+        var config = new HikariConfig();
+        config.setJdbcUrl("jdbc:h2:file:" + dir.resolve("players") + ";MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE");
+        config.setMaximumPoolSize(4);
+        local = new HikariDataSource(config);
+        try (var c = local.getConnection(); var st = c.createStatement()) {
+            for (String script : List.of("002_accounts.sql", "003_identity.sql")) {
+                String sql = new ClassPathResource("db/" + script).getContentAsString(StandardCharsets.UTF_8);
+                // H2 requires a named unique constraint for a foreign key target.
+                if (script.startsWith("002")) st.execute(sql);
+                else {
+                    st.execute("ALTER TABLE chess_accounts ADD COLUMN IF NOT EXISTS account_id varchar(36)");
+                    st.execute("ALTER TABLE chess_accounts ADD CONSTRAINT IF NOT EXISTS account_id_unique UNIQUE (account_id)");
+                    for (String command : sql.split(";")) if (!command.isBlank()) st.execute(command);
+                }
+            }
+            st.execute("CREATE TABLE IF NOT EXISTS chess_file_imports (username varchar(24) PRIMARY KEY)");
+            // A marker prevents deleted accounts from reappearing on the next restart.
+            try (var files = Files.newDirectoryStream(dir, "player-*.hash")) {
+                for (Path file : files) {
+                    String name = normalize(file.getFileName().toString().replaceFirst("^player-", "").replaceFirst("[.]hash$", ""));
+                    if (name == null) continue;
+                    tx(db -> {
+                        if (one(db, "SELECT username FROM chess_file_imports WHERE username=?", r -> r.getString(1), name) == null) {
+                            update(db, "INSERT INTO chess_accounts(username, account_id, password_hash, private_profile) VALUES (?,?,?,true)",
+                                    name, name, Files.readString(file));
+                            update(db, "INSERT INTO chess_file_imports VALUES (?)", name);
+                        }
+                        return null;
+                    });
+                }
+            }
+        }
+    }
+
+    @PreDestroy
+    void close() {
+        if (local != null) local.close();
     }
 
     static String normalize(String input) {
@@ -31,65 +82,49 @@ final class AccountStore implements UserDetailsService {
         return input.strip().toLowerCase(Locale.ROOT);
     }
 
-    @Override
-    public UserDetails loadUserByUsername(String input) {
-        String username = normalize(input);
-        try {
-            String hash = username == null ? null : read(username);
-            if (hash == null) throw new UsernameNotFoundException("Unknown player");
-            return User.withUsername(username).password(hash).roles("PLAYER").build();
-        } catch (IOException | SQLException ex) {
-            throw new InternalAuthenticationServiceException("Account storage unavailable", ex);
-        }
-    }
+    interface Work<T> { T run(Connection db) throws SQLException, IOException; }
+    interface Row<T> { T map(ResultSet row) throws SQLException; }
 
-    private String read(String username) throws IOException, SQLException {
-        if (database.isEmpty()) {
+    <T> T tx(Work<T> work) {
+        try (var c = postgres == null ? local.getConnection() : postgres.connection()) {
+            c.setAutoCommit(false);
             try {
-                return Files.readString(file(username));
-            } catch (NoSuchFileException ex) {
-                return null;
+                T result = work.run(c);
+                c.commit();
+                return result;
+            } catch (SQLException | IOException | RuntimeException e) {
+                c.rollback();
+                throw e;
             }
-        }
-        try (var connection = database.get().connection();
-             var statement = connection.prepareStatement("SELECT password_hash FROM chess_accounts WHERE username = ?")) {
-            statement.setString(1, username);
-            try (var rows = statement.executeQuery()) {
-                return rows.next() ? rows.getString(1) : null;
-            }
+        } catch (SQLException | IOException e) {
+            if (e instanceof SQLException sql && "23505".equals(sql.getSQLState())) throw AccountProblem.conflict();
+            LoggerFactory.getLogger(AccountStore.class).error("Account store operation failed ({})", e instanceof SQLException sql ? sql.getSQLState() : e.getClass().getSimpleName());
+            throw AccountProblem.unavailable();
         }
     }
 
-    boolean create(String username, String hash) throws IOException, SQLException {
-        if (database.isEmpty()) {
-            return createFile(username, hash);
-        }
-        try (var connection = database.get().connection();
-             var statement = connection.prepareStatement(
-                     "INSERT INTO chess_accounts (username, password_hash) VALUES (?, ?) ON CONFLICT DO NOTHING")) {
-            statement.setString(1, username);
-            statement.setString(2, hash);
-            return statement.executeUpdate() == 1;
+    private static PreparedStatement prepare(Connection c, String sql, Object... args) throws SQLException {
+        var statement = c.prepareStatement(sql);
+        for (int i = 0; i < args.length; i++) statement.setObject(i + 1, args[i]);
+        return statement;
+    }
+
+    static int update(Connection c, String sql, Object... args) throws SQLException {
+        try (var statement = prepare(c, sql, args)) {
+            return statement.executeUpdate();
         }
     }
 
-    // Publish a complete, owner-only file on POSIX systems. Serialize local writes on this single instance.
-    private synchronized boolean createFile(String username, String hash) throws IOException {
-        Files.createDirectories(directory);
-        Path temporary = Files.createTempFile(directory, ".signup-", ".tmp");
-        try {
-            Files.writeString(temporary, hash);
-            Files.move(temporary, file(username));
-            return true;
-        } catch (FileAlreadyExistsException duplicate) {
-            return false;
-        } finally {
-            Files.deleteIfExists(temporary);
+    static <T> List<T> list(Connection c, String sql, Row<T> mapper, Object... args) throws SQLException {
+        try (var statement = prepare(c, sql, args); var rows = statement.executeQuery()) {
+            List<T> values = new ArrayList<>();
+            while (rows.next()) values.add(mapper.map(rows));
+            return values;
         }
     }
 
-    private Path file(String username) {
-        if (!username.equals(normalize(username))) throw new IllegalArgumentException("Invalid username");
-        return directory.resolve("player-" + username + ".hash");
+    static <T> T one(Connection c, String sql, Row<T> mapper, Object... args) throws SQLException {
+        List<T> values = list(c, sql, mapper, args);
+        return values.isEmpty() ? null : values.getFirst();
     }
 }

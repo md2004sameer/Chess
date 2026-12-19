@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#202321">
+  <meta name="robots" content="noindex">
+  <meta name="referrer" content="no-referrer">
+  <link rel="icon" href="knight.svg">
+  <title>Players | Square One</title>
+  <script src="theme-init.js"></script>
+  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="profile.css">
+  <script type="module" src="profile.js"></script>
+</head>
+<body>
+  <header class="site-header">
+    <a href="./" class="brand" aria-label="Square One home"><img src="knight.svg" width="32" height="32" alt=""><span>square<span class="brand-accent">one</span></span></a>
+    <a class="header-action" href="profile.html">Players</a>
+    <a class="header-action" id="account" href="./#signin">Sign in</a>
+    <button id="theme" aria-label="Dark mode" type="button">
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <path class="moon" d="M9 4a8 8 0 1 0 11 11A8 8 0 0 1 9 4Z"/>
+        <g class="sun"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></g>
+      </svg>
+    </button>
+  </header>
+  <main>
+    <section id="directory" hidden>
+      <h1>Players</h1>
+      <form method="post" id="search">
+        <input name="q" type="search" placeholder="Search by username" aria-label="Username" maxlength="24" pattern="[A-Za-z0-9_]*">
+        <button type="submit" class="button button-primary">Search</button>
+      </form>
+      <p id="count" role="status"></p>
+      <div id="players"></div>
+      <nav aria-label="Search pages"><button class="text-button" id="previous">← Previous</button><span id="page"></span><button class="text-button" id="next">Next →</button></nav>
+    </section>
+    <section id="profile" hidden>
+      <div class="identity-row">
+        <span class="portrait" id="portrait"></span>
+        <div><h1 id="display"></h1><p id="handle"></p></div>
+        <button class="button button-primary" id="follow" hidden>Follow</button>
+      </div>
+      <p id="about"></p>
+      <p id="place"></p>
+      <div id="links"></div>
+      <div class="counts"><span id="followers"></span><span id="following"></span></div>
+    </section>
+    <p role="alert" id="notice"></p>
+    <section id="settings" aria-label="Profile settings" hidden>
+      <details open>
+        <summary>Edit profile</summary>
+        <form method="post" id="avatar-form">
+          <label>Avatar · JPEG or PNG, up to 2 MB<input type="file" name="avatar" accept="image/png,image/jpeg" required></label>
+          <button class="button button-secondary">Upload</button>
+        </form>
+        <form method="post" id="details-form">
+          <label>Display name<input name="displayName" maxlength="60"></label>
+          <label>Bio<textarea name="bio" rows="3" maxlength="500"></textarea></label>
+          <label>Location<input name="location" maxlength="80"></label>
+          <label>Links · One HTTPS address per line<textarea name="links" rows="2" placeholder="https://"></textarea></label>
+          <label class="check"><input name="privateProfile" type="checkbox">Private profile</label>
+          <p>Private profiles are hidden from search and other players.</p>
+          <button class="button button-primary">Save profile</button>
+        </form>
+      </details>
+      <details>
+        <summary>Change email</summary>
+        <p id="email"></p>
+        <form method="post" id="email-form">
+          <label>New email<input name="newEmail" type="email" autocomplete="email" required></label>
+          <label>Current password<input name="currentPassword" type="password" autocomplete="current-password" required></label>
+          <button class="button button-secondary">Send verification link</button>
+        </form>
+      </details>
+      <details>
+        <summary>Change password</summary>
+        <form method="post" id="password-form">
+          <label>Current password<input name="currentPassword" type="password" autocomplete="current-password" required></label>
+          <label>New password · At least 6 characters<input name="newPassword" type="password" minlength="6" autocomplete="new-password" required></label>
+          <button class="button button-secondary">Update password and sign out</button>
+        </form>
+      </details>
+      <details>
+        <summary class="danger">Delete account</summary>
+        <p>This permanently deletes your account, profile and follows. You will lose access to account games.</p>
+        <form method="post" id="delete-form">
+          <label>Current password<input name="currentPassword" type="password" autocomplete="current-password" required></label>
+          <label class="check"><input type="checkbox" required>I understand that deletion is permanent.</label>
+          <button class="button button-resign">Permanently delete account</button>
+        </form>
+      </details>
+    </section>
+  </main>
+</body>
+</html>

@@ -7,6 +7,7 @@ COPY gradle ./gradle
 RUN chmod +x gradlew \
     && ./gradlew --no-daemon dependencies --configuration runtimeClasspath
 
+COPY db ./db
 COPY src ./src
 RUN ./gradlew --no-daemon bootJar \
     && jar_path="$(find build/libs -maxdepth 1 -type f -name '*.jar' ! -name '*-plain.jar' -print -quit)" \

@@ -32,8 +32,8 @@ public class ApiCorsConfiguration implements WebMvcConfigurer {
         if (allowedOrigins.isEmpty()) return;
         registry.addMapping("/api/**")
                 .allowedOrigins(allowedOrigins.toArray(String[]::new))
-                .allowedMethods("GET", "POST", "OPTIONS")
-                .allowedHeaders("Accept", "Content-Type", "X-CSRF-TOKEN")
+                .allowedMethods("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS")
+                .allowedHeaders("Accept", "Content-Type", "X-CSRF-TOKEN", "Authorization")
                 .exposedHeaders("Location")
                 .allowCredentials(true);
     }

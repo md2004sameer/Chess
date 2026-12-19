@@ -35,6 +35,7 @@ class SecurityTests {
     @TempDir static Path directory;
     @Autowired MockMvc mvc;
     @Autowired JsonMapper json;
+    @Autowired AccountStore accounts;
 
     @DynamicPropertySource
     static void configure(DynamicPropertyRegistry properties) {
@@ -51,11 +52,31 @@ class SecurityTests {
     private MockHttpServletRequestBuilder register(MockHttpSession session, String name, String password) throws Exception {
         return post("/api/auth/register").session(session).header(TOKEN, token(session))
                 .contentType(MediaType.APPLICATION_JSON)
-                .content("{\"username\":\"" + name + "\",\"password\":\"" + password + "\"}");
+                .content("{\"username\":\"" + name + "\",\"email\":\"" + name + "@example.org\",\"password\":\"" + password + "\"}");
+    }
+
+    private String storedHash(String username) {
+        return accounts.tx(db -> AccountStore.one(db, "SELECT password_hash FROM chess_accounts WHERE username=?",
+                r -> r.getString(1), username));
+    }
+
+    private void verify(String username) throws Exception {
+        try (var messages = Files.list(directory.resolve("outbox"))) {
+            for (var message : messages.toList()) {
+                var content = Files.readString(message);
+                if (content.startsWith("To: " + username + "@example.org")) {
+                    String token = content.split("#verify=")[1].strip().substring(0, 43);
+                    mvc.perform(post("/api/v1/auth/verify-email").contentType(MediaType.APPLICATION_JSON)
+                            .content(json.writeValueAsString(java.util.Map.of("token", token)))).andExpect(status().isNoContent());
+                    return;
+                }
+            }
+        }
+        throw new AssertionError("Missing verification message");
     }
 
     private MockHttpServletRequestBuilder login(MockHttpSession session, String name, String password) throws Exception {
-        return post("/api/auth/login").session(session).header(TOKEN, token(session))
+        return post("/api/auth/login").contentType(MediaType.APPLICATION_FORM_URLENCODED).session(session).header(TOKEN, token(session))
                 .with(request -> {
                     request.setRequestedSessionId(session.getId());
                     request.setRequestedSessionIdValid(true);
@@ -108,9 +129,10 @@ class SecurityTests {
         mvc.perform(register(session, "Knight", PASSWORD)).andExpect(status().isCreated());
         mvc.perform(register(session, "knight", PASSWORD)).andExpect(status().isConflict());
         mvc.perform(register(session, "rook", PASSWORD)).andExpect(status().isCreated());
-        String hash = Files.readString(directory.resolve("accounts/player-knight.hash"));
+        String hash = storedHash("knight");
         assertFalse(hash.contains(PASSWORD));
-        assertNotEquals(hash, Files.readString(directory.resolve("accounts/player-rook.hash")));
+        assertTrue(hash.startsWith("$2"));
+        assertNotEquals(hash, storedHash("rook"));
         mvc.perform(login(session, "Knight", "wrong")).andExpect(status().isUnauthorized())
                 .andExpect(jsonPath("$.code").value("INVALID_LOGIN"));
     }
@@ -123,6 +145,8 @@ class SecurityTests {
         String oldId = session.getId();
         String oldToken = token(session);
         mvc.perform(register(session, "Bishop", PASSWORD)).andExpect(status().isCreated());
+        mvc.perform(login(session, "BISHOP", PASSWORD)).andExpect(status().isForbidden());
+        verify("bishop");
         mvc.perform(login(session, "BISHOP", PASSWORD)).andExpect(status().isNoContent());
         assertNotEquals(oldId, session.getId());
         mvc.perform(get(SESSION).session(session)).andExpect(jsonPath("$.username").value("bishop"));
@@ -135,6 +159,7 @@ class SecurityTests {
         assertTrue(session.isInvalid());
         var other = new MockHttpSession();
         mvc.perform(register(other, "pawn", PASSWORD)).andExpect(status().isCreated());
+        verify("pawn");
         mvc.perform(login(other, "pawn", PASSWORD)).andExpect(status().isNoContent());
         mvc.perform(get(board).session(other)).andExpect(status().isNotFound());
         var resumed = new MockHttpSession();

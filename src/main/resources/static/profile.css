@@ -1,0 +1,30 @@
+main { width: min(580px, 100% - 32px); margin: clamp(22px, 7vh, 72px) auto 80px; overflow-wrap: anywhere; }
+.site-header { gap: clamp(6px, 2.5vw, 16px); }
+h1 { letter-spacing: -.035em; font-size: clamp(26px, 5vw, 36px); line-height: 1.2; }
+p, #page { font-size: 14px; color: var(--muted); }
+#search, #avatar-form, nav, .identity-row, .counts, .check { display: flex; gap: 12px; align-items: center; }
+#search, .counts { margin: 20px 0; }
+nav { justify-content: space-between; padding-top: 10px; }
+.identity-row { color: var(--ink); text-decoration: none; padding: 16px 0; }
+#players .identity-row { border-bottom: 1px solid var(--line); }
+#players .identity-row:hover strong { color: var(--accent); }
+.identity-row > :last-child { margin-left: auto; }
+.portrait { width: 76px; height: 76px; border-radius: 50%; display: grid; place-items: center; overflow: hidden; flex: none; font-size: 30px; font-weight: 700; color: var(--accent); background: var(--panel); }
+.portrait img { width: 100%; height: 100%; object-fit: cover; }
+#players .portrait { width: 48px; height: 48px; font-size: 21px; }
+#about { color: var(--ink); font-size: 16px; white-space: pre-wrap; }
+#about, #place, #links { margin: 10px 0; }
+#links { display: grid; gap: 6px; font-size: 14px; }
+.counts { font-weight: 650; gap: 22px; }
+details { border-top: 1px solid var(--line); padding: 6px 0; }
+details summary { font-size: 16px; }
+details form { display: grid; gap: 14px; margin: 12px 0 22px; }
+label { display: block; font-size: 14px; font-weight: 600; }
+label input:not([type=checkbox]), textarea { display: block; margin-top: 6px; background: var(--surface); }
+textarea { padding: 10px; border: 1px solid var(--line); color: inherit; font: inherit; width: 100%; border-radius: 7px; resize: vertical; }
+#avatar-form { align-items: end; }
+#avatar-form label { min-width: 0; flex: 1; }
+#details-form input[type=checkbox], #delete-form input[type=checkbox] { margin: 0; padding: 0; min-height: 20px; width: 20px; accent-color: var(--accent); }
+#notice:not(:empty) { background: var(--panel); padding: 14px; border-radius: 8px; color: var(--accent); margin-bottom: 12px; }
+#notice.danger, .danger { color: var(--danger); }
+@media(max-width: 440px) { .identity-row { flex-wrap: wrap; } .portrait { width: 54px; height: 54px; } #follow { width: 100%; } }

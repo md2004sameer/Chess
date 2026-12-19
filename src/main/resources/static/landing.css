@@ -93,3 +93,8 @@
 @media (max-height: 740px) {
   #setup-form > label, #setup fieldset, #setup .button { margin-top: 12px; }
 }
+
+.account-links { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; margin-top: 6px; }
+#account-form .text-button { font-size: 13px; margin: 0; }
+.landing .site-header { gap: clamp(6px, 2.5vw, 16px); }
+.landing .site-header a.header-action:hover { color: var(--accent); }
