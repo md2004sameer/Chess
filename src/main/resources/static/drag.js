@@ -62,7 +62,7 @@ export function setupDrag(board, select, drop, deselect) {
       target?.classList.add("drop-target");
       pointer.target = target;
     }
-    pointer.ghost.style.transform = `translate3d(${x}px, ${y - pointer.offset}px, 0) translate(-50%, -50%) scale(1.12)`;
+    pointer.ghost.style.transform = `translate3d(${x}px, ${y - pointer.offset}px, 0) translate(-50%, -50%) scale(1.15)`;
   });
 
   window.addEventListener("pointerup", event => {

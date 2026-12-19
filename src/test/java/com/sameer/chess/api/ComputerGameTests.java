@@ -67,7 +67,13 @@ class ComputerGameTests {
         assertEquals(20, undo.legal().size());
         match.update(move(4, "e7", "e5"));
         var pending = match.update(new Action("undo", 5L, null));
-        assertEquals(undo.game(), pending.game());
+        assertEquals(2, undo.undoFrame().ply());
+        assertEquals("PAWN", undo.undoFrame().board().get(3).get(3).type());
+        assertNull(pending.undoFrame());
+        assertEquals(undo.game().board(), pending.game().board());
+        assertEquals(undo.game().sanHistory(), pending.game().sanHistory());
+        assertEquals(undo.game().activeColor(), pending.game().activeColor());
+        assertEquals(undo.game().capturedPieces(), pending.game().capturedPieces());
         assertEquals(pending, match.update(move(5, "g1", "f3")));
     }
 
@@ -78,6 +84,8 @@ class ComputerGameTests {
         match.update(move(0, "e2", "e4"), 2000);
         assertThrows(InvalidRequestException.class, () -> match.update(new Action("undo", 1L, null), 2100));
         var reply = match.update(move(1, "c7", "c5"), 3000);
+        assertEquals(2000, reply.game().activity().startedAt());
+        assertEquals(3000, match.update(null, 5000).game().activity().lastPlayedAt());
         assertEquals(179000, reply.clock().black());
         assertEquals(170000, match.update(null, 13000).clock().white());
         var end = match.update(move(2, "g1", "f3"), 183000);

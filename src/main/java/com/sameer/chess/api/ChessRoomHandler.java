@@ -80,11 +80,27 @@ public final class ChessRoomHandler extends TextWebSocketHandler {
             return;
         }
         switch (command.type()) {
-            case "ping" -> client.send(PONG);
+            case "ping" -> ping(client, command.quality());
             case "create", "join", "resume" -> enter(client, command);
             case "move", "draw", "resign" -> play(client, command);
             case "review", "name", "rematch", "cancel-rematch" -> roomDetails(client, command);
             default -> client.send(problem("INVALID_REQUEST", "Unknown room action."));
+        }
+    }
+
+    // Heartbeats carry only coarse, self-reported latency bands. They never
+    // affect a clock or a game revision, and aren't written to the room store.
+    private void ping(Client client, Integer quality) {
+        Membership member = client.membership;
+        if (member == null) {
+            client.send(PONG);
+            return;
+        }
+        synchronized (member.room()) {
+            client.quality = quality != null && quality >= 1 && quality <= 3 ? quality : 0;
+            int opponent = member.room().connections.get(member.color().opposite()).stream()
+                    .filter(other -> other.session.isOpen()).mapToInt(other -> other.quality).max().orElse(0);
+            client.send(json.writeValueAsString(Map.of("type", "pong", "quality", opponent)));
         }
     }
 
@@ -385,7 +401,7 @@ public final class ChessRoomHandler extends TextWebSocketHandler {
     }
 
     private void broadcast(Room room) {
-        GameDto game = GameService.toGameDto(room.id, room.game);
+        GameDto game = GameService.toGameDto(room.id, room.game, room.saved.activity());
         RoomClock clock = room.saved.clock();
         if (clock != null) clock = clock.settle(room.game.activeColor(), System.currentTimeMillis(), room.game.isOver());
         List<MoveDto> legalMoves = GameService.legalMoves(room.game);
@@ -445,7 +461,7 @@ public final class ChessRoomHandler extends TextWebSocketHandler {
     }
 
     private record Command(String type, UUID roomId, UUID token, Long revision,
-                           String from, String to, String promotion, Integer ply, String name, Preferences preferences) {}
+                           String from, String to, String promotion, Integer ply, String name, Preferences preferences, Integer quality) {}
 
     private record Review(String type, PositionDto position) {}
 
@@ -482,6 +498,7 @@ public final class ChessRoomHandler extends TextWebSocketHandler {
     private static final class Client {
         private final ConcurrentWebSocketSessionDecorator session;
         private volatile Membership membership;
+        private int quality;
 
         private Client(ConcurrentWebSocketSessionDecorator session) {
             this.session = session;

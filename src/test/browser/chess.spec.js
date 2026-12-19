@@ -59,7 +59,7 @@ test("private invite, synchronization, disconnect and rejoin", async ({ page, br
 
 test("short code, names, resignation and mutually accepted rematch", async ({ page, browser }) => {
   await page.goto("/#create");
-  await page.selectOption("#minutes", "5");
+  await page.check('#minutes input[value="5"]');
   await page.locator("#setup-form [type=submit]").click();
   await expect(page.locator("#room-code")).toHaveText(/^[A-Z2-9]{5}-[A-Z2-9]{5}$/);
   const code = await page.locator("#room-code").innerText();
@@ -263,7 +263,7 @@ test("host preferences, invite-only QR and sharing, timers, resume and occupied 
   await page.locator("#create-room").click();
   await page.fill("#host-name", "Sage");
   await page.locator('[name="side"][value="BLACK"]').check();
-  await page.selectOption("#minutes", "3");
+  await page.check('#minutes input[value="3"]');
   await expect(page.locator("#clock-note")).toBeVisible();
   await page.locator("#setup-form [type=submit]").click();
   await expect(page.locator("#seat-mode")).toContainText("black");
@@ -327,7 +327,8 @@ test("board keeps controls together and opens history on demand", async ({ page 
     await page.locator("#open-moves").click();
     await expect(page.locator("#history-panel")).toBeVisible();
     await page.getByRole("button", { name: "Review move 1, White e4" }).click();
-    await expect(page.locator("#moves-dialog")).toBeHidden();
+    if (width >= 960) await expect(page.locator("#moves-dialog")).toBeVisible();
+    else await expect(page.locator("#moves-dialog")).toBeHidden();
     await expect(page.locator("#review-position")).toContainText("e4");
     await page.locator("#review-exit").click();
   }

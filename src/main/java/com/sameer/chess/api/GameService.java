@@ -8,6 +8,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
+import com.sameer.chess.api.dto.GameActivity;
 import com.sameer.chess.api.dto.GameDto;
 import com.sameer.chess.api.dto.MoveDto;
 import com.sameer.chess.api.dto.MoveRequest;
@@ -18,8 +19,11 @@ import com.sameer.chess.api.error.GameNotFoundException;
 import com.sameer.chess.api.error.IllegalMoveException;
 import com.sameer.chess.api.error.InvalidRequestException;
 import com.sameer.chess.board.Board;
+import com.sameer.chess.engine.AttackDetector;
 import com.sameer.chess.game.Game;
 import com.sameer.chess.game.MoveResult;
+import com.sameer.chess.model.Color;
+import com.sameer.chess.model.GameStatus;
 import com.sameer.chess.model.Move;
 import com.sameer.chess.model.Piece;
 import com.sameer.chess.model.PieceType;
@@ -43,7 +47,7 @@ public final class GameService {
             gameId = UUID.randomUUID();
         } while (games.putIfAbsent(gameId, session) != null);
         synchronized (session) {
-            return toGameDto(gameId, session.game);
+            return toGameDto(gameId, session.game, session.activity);
         }
     }
 
@@ -58,7 +62,7 @@ public final class GameService {
         synchronized (session) {
             Game game = session.game;
             return game.isOver() ? null : new RecentGame(latest.get().getKey(), game.getHistory().size(),
-                    game.activeColor().name(), null);
+                    game.activeColor().name(), null, toBoard(game.board()), session.activity);
         }
     }
 
@@ -69,14 +73,14 @@ public final class GameService {
         GameSession session = findSession(gameId);
         synchronized (session) {
             Game game = session.game;
-            return new Snapshot(toGameDto(gameId, game), moveHistory(game), legalMoves(game));
+            return new Snapshot(toGameDto(gameId, game, session.activity), moveHistory(game), legalMoves(game));
         }
     }
 
     public GameDto getGame(UUID gameId) {
         GameSession session = findSession(gameId);
         synchronized (session) {
-            return toGameDto(gameId, session.game);
+            return toGameDto(gameId, session.game, session.activity);
         }
     }
 
@@ -92,7 +96,8 @@ public final class GameService {
         GameSession session = findSession(gameId);
         synchronized (session) {
             playMove(session.game, move);
-            return toGameDto(gameId, session.game);
+            session.activity = session.activity.played(System.currentTimeMillis());
+            return toGameDto(gameId, session.game, session.activity);
         }
     }
 
@@ -100,7 +105,8 @@ public final class GameService {
         GameSession session = findSession(gameId);
         synchronized (session) {
             claimDraw(session.game);
-            return toGameDto(gameId, session.game);
+            session.activity = session.activity.played(System.currentTimeMillis());
+            return toGameDto(gameId, session.game, session.activity);
         }
     }
 
@@ -108,7 +114,8 @@ public final class GameService {
         GameSession session = findSession(gameId);
         synchronized (session) {
             resign(session.game);
-            return toGameDto(gameId, session.game);
+            session.activity = session.activity.played(System.currentTimeMillis());
+            return toGameDto(gameId, session.game, session.activity);
         }
     }
 
@@ -134,7 +141,8 @@ public final class GameService {
         List<PieceDto> captures = game.getCapturedPieces().subList(0, position.captureCount()).stream()
                 .map(GameService::toPieceDto).toList();
         return new PositionDto(ply, position.activeColor().name(), position.status().name(),
-                toBoard(position.board()), captures);
+                toBoard(position.board()), captures,
+                checkers(position.board(), position.activeColor(), position.status()));
     }
 
     static void playMove(Game game, Move move) {
@@ -223,7 +231,7 @@ public final class GameService {
         }
     }
 
-    static GameDto toGameDto(UUID gameId, Game game) {
+    static GameDto toGameDto(UUID gameId, Game game, GameActivity activity) {
         Board board = game.board();
         return new GameDto(
                 gameId.toString(),
@@ -233,10 +241,16 @@ public final class GameService {
                 game.getHistory().size(),
                 game.canClaimDraw(),
                 game.getSanHistory(),
-                game.getCapturedPieces().stream().map(GameService::toPieceDto).toList());
+                game.getCapturedPieces().stream().map(GameService::toPieceDto).toList(),
+                checkers(board, game.activeColor(), game.status()), activity);
     }
 
-    private static List<List<PieceDto>> toBoard(Board board) {
+    private static List<String> checkers(Board board, Color defender, GameStatus status) {
+        if (status != GameStatus.CHECK && status != GameStatus.CHECKMATE) return List.of();
+        return new AttackDetector().checkingPieces(board, defender).stream().map(Position::toString).toList();
+    }
+
+    static List<List<PieceDto>> toBoard(Board board) {
         List<List<PieceDto>> rows = new ArrayList<>(8);
         for (int row = 0; row < 8; row++) {
             List<PieceDto> cells = new ArrayList<>(8);
@@ -266,6 +280,7 @@ public final class GameService {
     private static final class GameSession {
         private final Game game;
         private final String owner;
+        private GameActivity activity = GameActivity.waiting();
         private volatile long lastUsed = System.nanoTime();
 
         private GameSession(Game game, String owner) {

@@ -5,10 +5,10 @@ const square = (page, id) => page.locator('[data-square="' + id + '"]');
 async function start(page, side, level, minutes = "0") {
   await page.goto("/");
   await page.getByRole("button", { name: "Play vs computer" }).click();
-  await expect(page.locator("#difficulty option")).toHaveCount(5);
-  await page.selectOption("#difficulty", level);
+  await expect(page.locator("#difficulty input")).toHaveCount(5);
+  await page.check(`#difficulty input[value="${level}"]`);
   await page.locator('[name="side"][value="' + side + '"]').check();
-  await page.selectOption("#minutes", minutes);
+  await page.check(`#minutes input[value="${minutes}"]`);
   await page.getByRole("button", { name: "Start game" }).click();
   await expect(page.locator(".square")).toHaveCount(64);
 }
@@ -21,7 +21,11 @@ test("Stockfish hints, real reply, separate resume and takeback", async ({ page 
   await expect(page.locator("#black-strip")).toContainText("Stockfish · Easy");
   await page.locator("#hint").click();
   expect((await wasm).headers()["content-type"]).toContain("application/wasm");
-  await expect(page.locator(".square.hint")).toHaveCount(2, { timeout: 10000 });
+  await expect(page.locator(".square.hint")).toHaveCount(1, { timeout: 10000 });
+  await expect(page.locator(".hint-arrow")).toHaveCount(0);
+  await page.getByRole("button", { name: "Reveal" }).click();
+  await expect(page.locator(".hint-arrow")).toBeVisible();
+  await expect(page.locator(".square.hint")).toHaveCount(2);
   await expect(page.locator(".move-cell")).toHaveCount(0);
   await square(page, "e2").click();
   await square(page, "e4").click();

@@ -12,8 +12,34 @@ const setup = $("#setup");
 const loading = $("#loading");
 const difficulty = $("#difficulty");
 let computerSetup = false;
-levels.forEach(({ name }, i) => difficulty.add(new Option((i + 1) + " · " + name, i + 1)));
-difficulty.value = "2";
+const setupFields = $("#setup-form").elements;
+const descriptions = [
+  "Beginner · Try out the pieces and basic moves.",
+  "Easy · Practice spotting simple threats.",
+  "Intermediate · Watch for tactics and combinations.",
+  "Advanced · Plan ahead against a stronger opponent.",
+  "Expert · The strongest setting on this board."
+];
+
+function choice(group, name, value, label, selected, title) {
+  const wrapper = document.createElement("label");
+  const input = document.createElement("input");
+  Object.assign(input, { type: "radio", name, value, checked: selected });
+  const caption = document.createElement("span");
+  caption.textContent = label;
+  if (title) {
+    wrapper.title = title;
+    input.setAttribute("aria-label", label + " · " + title);
+  }
+  wrapper.append(input, caption);
+  group.querySelector(".choice-row").append(wrapper);
+}
+levels.forEach(({ name }, i) => choice(difficulty, "level", i + 1, i + 1, i === 1, name));
+for (const time of [0, 3, 5, 10, 15]) choice($("#minutes"), "time", time, time || "Off", time === 0);
+function describeLevel() {
+  $("#difficulty-detail").textContent = descriptions[setupFields.level.value - 1];
+}
+difficulty.addEventListener("change", describeLevel);
 
 // A quiet opening position, drawn with the same pieces as the playing board.
 const preview = $("#preview");
@@ -36,19 +62,47 @@ function openJoin() {
   input.focus();
 }
 
+function showThumbnail(anchor, info) {
+  const mini = anchor.firstElementChild;
+  mini.replaceChildren();
+  mini.className = "mini-board";
+  const pieces = info.board.flat();
+  if (info.color === "Black" && anchor.id !== "resume-local") pieces.reverse();
+  for (const piece of pieces) {
+    const cell = document.createElement("span");
+    if (piece) cell.append(pieceIcon(piece.type, piece.color));
+    mini.append(cell);
+  }
+}
+
 function resumeLink(anchor, key) {
   const id = normalizeRoomId(sessionStorage.getItem(key));
   const online = key === LAST_ROOM_KEY;
   anchor.hidden = true;
+  anchor.dataset.played = "0";
+  anchor.querySelector("time")?.remove();
+  anchor.firstElementChild.className = "";
+  anchor.firstElementChild.textContent = "♞";
   if (!id || (online && !sessionStorage.getItem("square-one.room-token." + id))) return;
   const info = JSON.parse(sessionStorage.getItem(key + ".summary") || "null");
-  if (key === LOCAL_GAME_KEY) $("#play-local").href = info?.id === id && info.finished ? "play.html?local=new" : "play.html";
   if (info?.id === id && info.finished) return;
   if (online) anchor.href = roomUrl(id);
   if (info?.id !== id) {
     anchor.querySelector("small").textContent = "Saved in this tab";
     anchor.hidden = false;
     return;
+  }
+  if (info.board) showThumbnail(anchor, info);
+  anchor.dataset.moves = info.moves;
+  const played = info.activity?.lastPlayedAt;
+  if (played) {
+    anchor.dataset.played = played;
+    const date = new Date(played);
+    const time = document.createElement("time");
+    time.dateTime = date.toISOString();
+    time.textContent = (info.moves ? "Played " : "Created ") +
+      date.toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+    anchor.querySelector("small").after(time);
   }
   const count = info.moves + (info.moves === 1 ? " move" : " moves");
   anchor.querySelector("small").textContent = key === COMPUTER_GAME_KEY
@@ -60,17 +114,30 @@ function resumeLink(anchor, key) {
 }
 
 function refreshLinks() {
-  $("#play-local").href = "play.html";
   try {
     resumeLink($("#resume-room"), LAST_ROOM_KEY);
     resumeLink($("#resume-local"), LOCAL_GAME_KEY);
     resumeLink($("#resume-computer"), COMPUTER_GAME_KEY);
+    const games = [...document.querySelectorAll(".resume-room")].sort((a, b) => b.dataset.played - a.dataset.played);
+    for (const game of games) {
+      game.classList.toggle("latest", game === games[0] && Number(game.dataset.played) > 0);
+      $(".resume-list").append(game);
+    }
+    $("#local-label").textContent = $("#resume-local").hidden ? "Share one device" : "New local game";
   } catch { /* Browsing without session storage still allows a new invite. */ }
 }
 
+$("#play-local").addEventListener("click", event => {
+  const local = $("#resume-local");
+  if (!local.hidden && Number(local.dataset.moves) > 0 && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
+    event.preventDefault();
+    $("#replace-local").showModal();
+  }
+});
 setupAccount(refreshLinks);
 
 function restoreLanding() {
+  $("#replace-local").close();
   loading.hidden = true;
   form.removeAttribute("aria-busy");
   $("#join").disabled = false;
@@ -103,7 +170,7 @@ function navigate(url, message) {
 }
 
 function updateTimeNote() {
-  const timed = $("#minutes").value !== "0";
+  const timed = setupFields.time.value !== "0";
   $("#clock-note").hidden = !timed;
   $("#clock-note").textContent = computerSetup
     ? "The clock starts after White’s first move and keeps running if you leave. Hints and takebacks are off."
@@ -117,11 +184,12 @@ function openSetup(computer) {
   $("#setup-help").textContent = computer ? "Stockfish 19" : "Start a private room and send an invite.";
   $("#close-setup").ariaLabel = computer ? "Close computer setup" : "Close room setup";
   $("#host-name").hidden = $('label[for="host-name"]').hidden = computer;
-  difficulty.hidden = $('label[for="difficulty"]').hidden = !computer;
+  difficulty.hidden = !computer;
+  describeLevel();
   $("#setup-form [type=submit]").textContent = computer ? "Start game" : "Create room";
   updateTimeNote();
   setup.showModal();
-  if (computer) difficulty.focus();
+  if (computer) difficulty.querySelector(":checked").focus();
 }
 
 $("#play-computer").addEventListener("click", () => openSetup(true));
@@ -133,7 +201,7 @@ $("#setup-form").addEventListener("submit", event => {
   if (computerSetup) {
     const side = event.currentTarget.elements.side.value;
     const color = side === "RANDOM" ? (Math.random() < 0.5 ? "WHITE" : "BLACK") : side;
-    const params = new URLSearchParams({ computer: "new", color, level: difficulty.value, minutes: $("#minutes").value });
+    const params = new URLSearchParams({ computer: "new", color, level: setupFields.level.value, minutes: setupFields.time.value });
     setup.close();
     navigate("play.html?" + params, "Starting game…");
     return;
@@ -141,7 +209,7 @@ $("#setup-form").addEventListener("submit", event => {
   const id = newInviteId();
   const options = {
     side: event.currentTarget.elements.side.value,
-    minutes: Number($("#minutes").value),
+    minutes: Number(setupFields.time.value),
     name: $("#host-name").value.trim()
   };
   // Only the creator's tab needs these options. Never put names in invite URLs.

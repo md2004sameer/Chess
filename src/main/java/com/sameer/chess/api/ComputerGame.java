@@ -3,6 +3,7 @@ package com.sameer.chess.api;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
+import com.sameer.chess.api.dto.GameActivity;
 import com.sameer.chess.api.dto.GameDto;
 import com.sameer.chess.api.dto.MoveDto;
 import com.sameer.chess.api.dto.MoveRequest;
@@ -28,13 +29,14 @@ final class ComputerGame {
         }
     }
     record Snapshot(GameDto game, List<MoveDto> moves, List<MoveDto> legal,
-                    Settings settings, long revision, RoomClock clock) {}
+                    Settings settings, long revision, RoomClock clock, PositionDto undoFrame) {}
 
     private final UUID id = UUID.randomUUID();
     private final Settings settings;
     private Game game = Game.newGame();
     private RoomClock clock;
     private long revision;
+    private GameActivity activity = GameActivity.waiting();
     private volatile long lastUsed = System.currentTimeMillis();
 
     ComputerGame(Settings settings) {
@@ -47,7 +49,8 @@ final class ComputerGame {
 
     synchronized RecentGame summary() {
         if (game.isOver() || (clock != null && clock.due(game.activeColor(), System.currentTimeMillis()))) return null;
-        return new RecentGame(id, game.getHistory().size(), settings.color().name(), settings.level());
+        return new RecentGame(id, game.getHistory().size(), settings.color().name(), settings.level(),
+                GameService.toBoard(game.board()), activity);
     }
 
     synchronized PositionDto position(int ply) {
@@ -61,10 +64,12 @@ final class ComputerGame {
 
     Snapshot update(Action action, long now) {
         lastUsed = now;
+        PositionDto undoFrame = null;
         Color active = game.activeColor();
         if (clock != null && clock.due(active, now)) {
             clock = clock.settle(active, now, true);
             game.timeout();
+            activity = activity.played(now);
             revision++;
         }
         // A delayed engine reply, retry or second tab receives the current board.
@@ -79,9 +84,10 @@ final class ComputerGame {
                 case "move" -> GameService.playMove(game, GameService.toMove(action.move()));
                 case "draw" -> GameService.claimDraw(game);
                 case "resign" -> GameService.resign(game);
-                case "undo" -> takeBack();
+                case "undo" -> undoFrame = takeBack();
                 default -> throw new InvalidRequestException("Unknown computer game action.");
             }
+            if (!pause) activity = activity.played(now);
             revision++;
             if (clock != null) {
                 // On retry the engine's first valid move starts the human clock again.
@@ -90,11 +96,11 @@ final class ComputerGame {
             }
         }
         RoomClock display = clock == null ? null : clock.settle(game.activeColor(), now, game.isOver());
-        return new Snapshot(GameService.toGameDto(id, game), GameService.moveHistory(game),
-                GameService.legalMoves(game), settings, revision, display);
+        return new Snapshot(GameService.toGameDto(id, game, activity), GameService.moveHistory(game),
+                GameService.legalMoves(game), settings, revision, display, undoFrame);
     }
 
-    private void takeBack() {
+    private PositionDto takeBack() {
         var moves = game.getHistory();
         int keep = moves.size() - (game.activeColor() == settings.color() ? 2 : 1);
         if (clock != null || keep < 0) {
@@ -103,6 +109,8 @@ final class ComputerGame {
         // Replay also restores castling rights, en passant and draw counters.
         Game restored = Game.newGame();
         for (var move : moves.subList(0, keep)) GameService.playMove(restored, move);
+        PositionDto intermediate = keep + 2 == moves.size() ? GameService.position(game, keep + 1) : null;
         game = restored;
+        return intermediate;
     }
 }

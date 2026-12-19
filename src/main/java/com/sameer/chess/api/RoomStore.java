@@ -19,6 +19,7 @@ import java.util.UUID;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
+import com.sameer.chess.api.dto.GameActivity;
 import com.sameer.chess.api.dto.MoveDto;
 import com.sameer.chess.model.Color;
 import tools.jackson.databind.json.JsonMapper;
@@ -95,7 +96,14 @@ final class RoomStore {
     }
 
     record Snapshot(String whiteSeatHash, String blackSeatHash, List<MoveDto> history,
-                    boolean drawClaimed, Color resignedColor, String whiteName, String blackName, RoomClock clock) {
+                    boolean drawClaimed, Color resignedColor, String whiteName, String blackName, RoomClock clock,
+                    GameActivity activity) {
+        Snapshot(String whiteSeatHash, String blackSeatHash, List<MoveDto> history, boolean drawClaimed,
+                 Color resignedColor, String whiteName, String blackName, RoomClock clock) {
+            this(whiteSeatHash, blackSeatHash, history, drawClaimed, resignedColor, whiteName, blackName,
+                    clock, GameActivity.waiting());
+        }
+
         Snapshot {
             if (whiteSeatHash == null && blackSeatHash == null) throw new IllegalArgumentException("Missing host");
             history = List.copyOf(history);
@@ -113,21 +121,22 @@ final class RoomStore {
             if (hasSeat(color)) throw new IllegalStateException("Seat already reserved");
             return new Snapshot(color == Color.WHITE ? seatHash : whiteSeatHash,
                     color == Color.BLACK ? seatHash : blackSeatHash, history, drawClaimed, resignedColor,
-                    whiteName, blackName, clock);
+                    whiteName, blackName, clock, activity);
         }
 
         Snapshot withClock(RoomClock next) {
             return new Snapshot(whiteSeatHash, blackSeatHash, history, drawClaimed, resignedColor,
-                    whiteName, blackName, next);
+                    whiteName, blackName, next, activity);
         }
 
         Snapshot updateGame(List<MoveDto> moves, boolean claimed, Color resigned, RoomClock next) {
-            return new Snapshot(whiteSeatHash, blackSeatHash, moves, claimed, resigned, whiteName, blackName, next);
+            return new Snapshot(whiteSeatHash, blackSeatHash, moves, claimed, resigned, whiteName, blackName, next,
+                    activity == null ? null : activity.played(System.currentTimeMillis()));
         }
 
         Snapshot withName(Color color, String name) {
             return new Snapshot(whiteSeatHash, blackSeatHash, history, drawClaimed, resignedColor,
-                    color == Color.WHITE ? name : whiteName, color == Color.BLACK ? name : blackName, clock);
+                    color == Color.WHITE ? name : whiteName, color == Color.BLACK ? name : blackName, clock, activity);
         }
     }
 }

@@ -36,7 +36,7 @@ test("piece and board themes preview independently, persist and reset", async ({
     return [fill, stroke, strokeWidth].join("/");
   }).join(","));
   const finishes = new Set([await palette()]);
-  await expect(page.locator("#board-theme option")).toHaveCount(5);
+  await expect(page.locator("#board-theme option")).toHaveCount(6);
   for (const [set, board] of [["ivory","walnut"], ["rose","sandstone"], ["bold","ocean"], ["frost","midnight"]]) {
     await page.selectOption("#pieces", set);
     await page.selectOption("#board-theme", board);
@@ -181,6 +181,8 @@ test("multiplayer drag supports premoves and keeps appearance private", async ({
     await guest.locator("#appearance [type=submit]").click();
     await drag(guest, "e7", "e5");
     await expect(guest.locator(".premove-square")).toHaveCount(2);
+    await expect(square(guest, "e5").locator(".premove-ghost")).toBeVisible();
+    await expect(guest.locator(".connection")).toHaveCount(2);
     await drag(page, "e2", "e4");
     await expect(page.locator(".move-cell")).toHaveCount(2);
     await expect(guest.locator(".move-cell")).toHaveCount(2);
@@ -215,10 +217,10 @@ test("move, capture, check and mate have distinct audio cues that obey mute", as
       play(status, capture);
       return notes;
     }
-    const sounds = [cue("ACTIVE"), cue("ACTIVE", true), cue("CHECK"), cue("CHECKMATE")];
+    const sounds = [cue("ACTIVE"), cue("ACTIVE", true), cue("CHECK"), cue("CHECKMATE"), cue("CLOCK")];
     button.click();
-    return [...sounds, cue("CHECKMATE")];
+    return [...sounds, cue("CHECKMATE"), cue("CLOCK")];
   });
-  expect(new Set(cues.slice(0, 4).map(notes => notes.join(","))).size).toBe(4);
-  expect(cues[4]).toEqual([]);
+  expect(new Set(cues.slice(0, 5).map(notes => notes.join(","))).size).toBe(5);
+  expect(cues.slice(5)).toEqual([[], []]);
 });

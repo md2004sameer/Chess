@@ -50,7 +50,7 @@ const state = {
   names: { WHITE: "", BLACK: "" },
   busy: false, error: false, flipped: false,
   selected: null, drop: null, focus: null, destination: null, premove: null,
-  reviewPly: null, reviewFrame: null,
+  reviewPly: null, reviewFrame: null, replaying: false, replayTimer: null,
   historyKey: "", resultShown: null,
   generation: 0, cancelAnimation: null, feedbackTimer: null
 };
@@ -301,7 +301,8 @@ function renderBoard() {
       if (grid) grid.append(button);
       button.tabIndex = (state.focus || orientationStart) === square ? 0 : -1;
       const description = piece ? colorName(piece.color) + " " + piece.type.toLowerCase() + " on " + square : "Empty square " + square;
-      const checkLabel = checkedKing ? (position.status === "CHECKMATE" ? ", checkmated" : ", in check") : "";
+      const checker = check && position.checkers?.includes(square);
+      const checkLabel = checkedKing ? (position.status === "CHECKMATE" ? ", checkmated" : ", in check") : checker ? ", giving check" : "";
       const target = targets.has(square);
       button.setAttribute("aria-label", description + checkLabel + (target ? ", legal destination" : ""));
       button.setAttribute("aria-disabled", String(!interactive));
@@ -310,10 +311,10 @@ function renderBoard() {
       } else {
         button.removeAttribute("aria-pressed");
       }
-      const hint = state.reviewPly === null && computer?.hint;
-      button.classList.toggle("hint", square === hint?.from || square === hint?.to);
       button.classList.toggle("selected", square === selection);
       button.classList.toggle("last-move", square === lastMove?.from || square === lastMove?.to);
+      button.classList.toggle("last-destination", square === lastMove?.to);
+      button.classList.toggle("checking-piece", Boolean(checker));
       button.classList.toggle("in-check", checkedKing);
       button.classList.toggle("premove-square", square === state.premove?.from || square === state.premove?.to);
       const marker = button.querySelector(".move-ring, .move-dot");
@@ -324,9 +325,19 @@ function renderBoard() {
       }
       const visible = square === drop?.from ? null : square === drop?.to ? pieceAtSnapshot(position, drop.from) : piece;
       syncPiece(button, visible);
+      button.querySelector(".premove-ghost")?.remove();
+      if (state.premove?.to === square) {
+        const original = pieceAtSnapshot(position, state.premove.from);
+        if (original) {
+          const ghost = pieceIcon(PROMOTIONS[state.premove.promotion] || original.type, original.color);
+          ghost.classList.add("premove-ghost");
+          button.append(ghost);
+        }
+      }
     }
   }
   if (grid) elements.board.replaceChildren(grid);
+  renderHint();
   if (boardFocused) boardSquare(state.focus || orientationStart)?.focus({ preventScroll: true });
 }
 
@@ -370,6 +381,7 @@ function renderPlayers() {
     strip.setAttribute("aria-label", colorName(color) + " player");
     text(seat, own ? "(You)" : "");
     seat.hidden = !own;
+    strip.classList.toggle("thinking", Boolean(computer && !own && color === activeColor && !computer.failure));
     strip.classList.toggle("is-in-check", color === checkColor);
     text(indicator, computer?.failure && !own && color === activeColor ? "Paused" : color === checkColor
       ? (position.status === "CHECKMATE" ? "Checkmated" : "In check")
@@ -476,10 +488,16 @@ function renderReview() {
   box.hidden = ply === null;
   $(".game-actions").hidden = ply !== null;
   if (box.hidden) return;
-  $("#review-prev").disabled = ply === 0;
-  $("#review-next").disabled = ply >= state.moves.length;
+  $("#review-first").disabled = $("#review-prev").disabled = ply === 0;
+  $("#review-last").disabled = $("#review-next").disabled = ply >= state.moves.length;
+  $("#review-play").hidden = !terminal() || !state.moves.length;
+  text($("#review-play"), state.replaying ? "Pause" : "Replay");
+  const live = !terminal() && (room || computer);
+  $("#review-live").hidden = !live;
+  text($("#review-live"), live ? "Live game · " + colorName(state.game.activeColor) + " to move" : "");
   const notation = state.game?.sanHistory?.[ply - 1];
-  const label = ply === 0 ? "Starting position" : (notation || "Position " + ply) + " · " + ply + " of " + state.moves.length;
+  const moveNumber = Math.ceil(ply / 2) + (ply % 2 ? ". " : "… ");
+  const label = ply === 0 ? "Starting position" : moveNumber + (notation || "Move") + " · " + ply + " of " + state.moves.length;
   text($("#review-position"), state.reviewFrame?.ply === ply ? label : "Loading position…");
   const yourTurn = !terminal() && !roomNotice() && (room || computer)?.color === state.game.activeColor;
   text($("#review-exit"), yourTurn ? "Your turn · Return to game" : "Exit review");
@@ -499,10 +517,27 @@ function renderMovePreview() {
   $("#cancel-premove").hidden = !queued;
 }
 
+const alertToggle = $("#time-alerts");
+let alertsEnabled = false;
+try { alertsEnabled = localStorage.getItem("square-one.clock-alerts") === "on"; } catch {}
+function renderAlerts() {
+  alertToggle.setAttribute("aria-pressed", String(alertsEnabled));
+  text(alertToggle, "Clock alerts " + (alertsEnabled ? "on" : "off") + " · 30, 10 and 5 seconds");
+}
+alertToggle.addEventListener("click", () => {
+  alertsEnabled = !alertsEnabled;
+  try { localStorage.setItem("square-one.clock-alerts", alertsEnabled ? "on" : "off"); } catch {}
+  renderAlerts();
+});
+renderAlerts();
+const warned = new Set();
 let tick;
 function updateClocks(clock, activeColor) {
+  state.clock = clock;
   if (room) room.clock = clock;
   clearInterval(tick);
+  alertToggle.hidden = !clock;
+  $("#disconnect-note").hidden = true;
   if (!clock) return;
   const start = performance.now();
   const running = Boolean(clock.startedAt);
@@ -512,6 +547,15 @@ function updateClocks(clock, activeColor) {
       const active = running && color === activeColor;
       const remaining = clock[color.toLowerCase()] - (active ? performance.now() - start : 0);
       const seconds = Math.max(0, Math.ceil(remaining / 1000));
+      if (active && color === (room || computer)?.color && [30, 10, 5].includes(seconds) && !warned.has(seconds)) {
+        warned.add(seconds);
+        if (alertsEnabled) playSound("CLOCK");
+      }
+      if (active && room && room.connection === "connected" && room.opponentJoined && !room.opponentConnected) {
+        $("#disconnect-note").hidden = false;
+        text($("#disconnect-note"), (room.color === activeColor ? "Your time" : "Opponent’s time") +
+          " remaining · " + Math.floor(seconds / 60) + ":" + String(seconds % 60).padStart(2, "0"));
+      }
       timer.hidden = false;
       timer.classList.toggle("ticking", active);
       timer.classList.toggle("urgent", seconds <= 20);
@@ -520,6 +564,27 @@ function updateClocks(clock, activeColor) {
   }
   paint();
   if (running) tick = setInterval(paint, 200);
+}
+
+function renderConnections() {
+  if (!room) return;
+  for (const { color, strip } of players) {
+    let icon = strip.querySelector(".connection");
+    if (!icon) {
+      icon = document.createElement("span");
+      icon.className = "connection";
+      icon.setAttribute("role", "img");
+      strip.querySelector(".player-avatar").after(icon);
+    }
+    const own = room.color === color;
+    const connected = room.connection === "connected" && (own || room.opponentConnected);
+    const quality = connected ? (own ? room.quality : room.peerQuality) || 0 : 0;
+    const status = connected ? ["Connected", "Slow", "Fair", "Good"][quality]
+      : !own && !room.opponentJoined ? "Waiting" : room.connection === "connected" ? "Disconnected" : "Connecting";
+    icon.dataset.quality = connected ? quality : "offline";
+    icon.title = (own ? "Your connection · " : "Opponent connection · ") + status;
+    icon.setAttribute("aria-label", icon.title);
+  }
 }
 
 function renderRoom() {
@@ -539,6 +604,8 @@ function renderRoom() {
   seat.hidden = !room.color;
   text(seat, room.color ? "You play " + colorName(room.color).toLowerCase() : "");
   const waiting = room.connection === "connected" && !room.opponentJoined && !terminal();
+  renderConnections();
+  $("#waiting-note").hidden = !waiting;
   $("#invite-friend").hidden = !waiting;
   if (!waiting && elements.invite.open) {
     elements.invite.close();
@@ -562,7 +629,7 @@ function render() {
   elements.resign.hidden = !canResign();
   const showMoves = Boolean(state.game && (!room || room.opponentJoined));
   $("#open-moves").hidden = !showMoves;
-  $("#open-moves").disabled = !state.moves.length;
+  $("#open-moves").disabled = !state.moves.length || state.busy;
   elements.flip.disabled = !state.game || state.busy;
   elements.flip.setAttribute("aria-pressed", String(state.flipped));
   elements.newGame.disabled = !room && state.busy;
@@ -599,7 +666,7 @@ function capturedSquares(previousGame, nextGame, move, rookMove) {
   return captures;
 }
 
-async function animateConfirmedMove(move, previousGame, nextGame, committed) {
+async function animateConfirmedMove(move, previousGame, nextGame, committed, reverse = false) {
   const cleanup = [];
   const animations = [];
   const overlayPieces = [];
@@ -627,8 +694,8 @@ async function animateConfirmedMove(move, previousGame, nextGame, committed) {
 
   for (const motion of motions) {
     if (dropped && motion === move) continue;
-    const source = boardSquare(motion.from);
-    const target = boardSquare(motion.to);
+    const source = boardSquare(reverse ? motion.to : motion.from);
+    const target = boardSquare(reverse ? motion.from : motion.to);
     const icon = (committed ? target : source)?.querySelector(".chess-piece");
     if (!source || !target || !icon?.animate) continue;
 
@@ -667,7 +734,7 @@ async function animateConfirmedMove(move, previousGame, nextGame, committed) {
     if (dropped && squareName === move.to) continue;
     const square = boardSquare(squareName);
     let victim = square?.querySelector(".chess-piece");
-    if (committed && square) {
+    if ((committed || reverse) && square) {
       const captured = pieceAtSnapshot(previousGame, squareName);
       victim = pieceIcon(captured.type, captured.color);
       victim.classList.add("capture-overlay");
@@ -678,9 +745,10 @@ async function animateConfirmedMove(move, previousGame, nextGame, committed) {
     animations.push(victim.animate([
       { opacity: 1, transform: "scale(1)" }, { opacity: 0, transform: "scale(.72)" }
     ], {
+      direction: reverse ? "reverse" : "normal",
       delay: dropped ? 0 : duration * .53,
       duration: dropped ? 125 * scale : duration * .44,
-      easing: "ease-in-out", fill: "forwards"
+      easing: "ease-in-out", fill: "both"
     }));
   }
 
@@ -705,6 +773,8 @@ function cancelPremove(announce = false) {
 }
 
 function clearGame() {
+  warned.clear();
+  stopReplay();
   state.generation++;
   state.cancelAnimation?.();
   state.game = null;
@@ -719,11 +789,28 @@ function clearGame() {
   if (elements.result.open) elements.result.close();
 }
 
+function gameDuration() {
+  const { clock, game } = state;
+  const activity = game.activity;
+  if (!clock && !activity) return "—";
+  const elapsed = clock ? clock.minutes * 120000 - clock.white - clock.black
+    : activity.startedAt ? activity.lastPlayedAt - activity.startedAt : 0;
+  const seconds = Math.max(0, Math.floor(elapsed / 1000));
+  return Math.floor(seconds / 60) + ":" + String(seconds % 60).padStart(2, "0");
+}
+
 function renderResult() {
   if (!terminal()) return;
   const { title, reason } = resultDetails();
   text($("#result-title"), title);
   text($("#result-reason"), reason);
+  const status = state.game.status;
+  const kind = status.startsWith("DRAW") || status === "STALEMATE" ? "DRAW" : status;
+  elements.result.dataset.kind = kind;
+  text($("#result-symbol"), { CHECKMATE: "♚", TIMEOUT: "◷", RESIGNED: "⚑", DRAW: "½" }[kind]);
+  text($("#result-moves"), String(state.moves.length));
+  text($("#result-duration"), gameDuration());
+  text($("#result-captures"), String(state.game.capturedPieces?.length || 0));
   if (room) {
     const ready = room.connection === "connected" && room.opponentConnected;
     const waiting = room.offer === room.color;
@@ -801,6 +888,10 @@ async function applyGame(game, moves, legal, announce = false) {
     if (rook) moveIcon(rook);
   }
   state.game = game;
+  if (!sameGame || (terminal() && state.resultShown !== game.gameId)) {
+    stopReplay();
+    state.reviewFrame = state.reviewPly = null;
+  }
   try {
     rememberGame(game, (room || computer)?.color, terminal(), computer?.level);
   } catch {
@@ -894,16 +985,44 @@ window.addEventListener("online", () => {
   else void loadLocal();
 });
 
+function renderHint() {
+  if (!computer) return;
+  elements.board.querySelectorAll(".hint").forEach(square => square.classList.remove("hint"));
+  elements.board.querySelector(".hint-arrow")?.remove();
+  const hint = state.reviewPly === null && computer.hint;
+  if (!hint) return;
+  boardSquare(hint.from).classList.add("hint");
+  if (!computer.revealed) return;
+  boardSquare(hint.to).classList.add("hint");
+  const center = square => {
+    const index = Array.prototype.indexOf.call(elements.board.children, boardSquare(square));
+    return [index % 8 + .5, Math.floor(index / 8) + .5];
+  };
+  const [x, y] = center(hint.from);
+  const [endX, endY] = center(hint.to);
+  const arrow = document.createElement("span");
+  arrow.className = "hint-arrow";
+  arrow.setAttribute("aria-hidden", "true");
+  Object.assign(arrow.style, {
+    left: x * 12.5 + "%", top: y * 12.5 + "%",
+    width: Math.hypot(endX - x, endY - y) * 12.5 + "%",
+    transform: "translateY(-50%) rotate(" + Math.atan2(endY - y, endX - x) + "rad)"
+  });
+  elements.board.append(arrow);
+}
+
 function renderComputer() {
   if (!computer) return;
   const { color, minutes, hint, searching, failure } = computer;
   $("#computer-tools").hidden = state.reviewPly !== null || (terminal() && !failure);
   $(".practice-actions").hidden = !state.game || terminal() || minutes !== 0;
-  $("#hint").disabled = !canMove() || searching || Boolean(hint);
+  $("#hint").disabled = !canMove() || searching || Boolean(hint && computer.revealed);
+  text($("#hint-label"), hint && !computer.revealed ? "Reveal" : "Hint");
   $("#undo").disabled = state.busy || state.error || state.moves.length < (color === "WHITE" ? 1 : 2);
   $("#retry-computer").hidden = !failure || state.busy;
   const suffix = hint?.promotion ? " · Promote to " + PROMOTIONS[hint.promotion].toLowerCase() : "";
-  text($("#computer-message"), failure || (hint ? "Try " + hint.from + " → " + hint.to + suffix
+  text($("#computer-message"), failure || (hint && !computer.revealed ? "Look at " + hint.from + ". Reveal to see the move."
+    : hint ? "Try " + hint.from + " → " + hint.to + suffix
     : searching && state.game?.activeColor === color ? "Finding a hint…" : ""));
 }
 
@@ -929,7 +1048,10 @@ async function askStockfish(forHint = false, minimumTime = 0) {
     const move = await computer.engine.search(state.moves, state.legal, forHint ? 5 : computer.level, minimumTime);
     if (!move || game !== state.game || state.busy) return;
     if (forHint) {
-      if (canMove()) computer.hint = move;
+      if (canMove()) {
+        computer.hint = move;
+        computer.revealed = false;
+      }
     } else {
       computer.searching = false;
       void updateComputer("move", move);
@@ -949,9 +1071,25 @@ async function askStockfish(forHint = false, minimumTime = 0) {
     renderStatus();
     renderPlayers();
     if (forHint && computer.hint && state.reviewPly === null) {
-      boardSquare(computer.hint.from)?.classList.add("hint");
-      boardSquare(computer.hint.to)?.classList.add("hint");
+      renderHint();
     }
+  }
+}
+
+async function animateTakeback({ game, moves, undoFrame }) {
+  if (!animationScale() || state.reviewPly !== null || state.game?.gameId !== game.gameId) return;
+  const frames = undoFrame ? [undoFrame, game] : [game];
+  if (state.moves.length - moves.length !== frames.length) return;
+  let after = state.game;
+  for (const [index, before] of frames.entries()) {
+    const move = state.moves.at(-1 - index);
+    await animateConfirmedMove(move, before, after, false, true).catch(() => state.cancelAnimation?.());
+    if (before === undoFrame) {
+      for (const button of elements.board.querySelectorAll(".square")) {
+        syncPiece(button, pieceAtSnapshot(before, button.dataset.square));
+      }
+    }
+    after = before;
   }
 }
 
@@ -994,6 +1132,7 @@ async function updateComputer(type, move, settings) {
       }
       showFeedback();
     }
+    if (type === "undo") await animateTakeback(snapshot);
     const { game, moves, legal, clock, revision } = snapshot;
     Object.assign(computer, snapshot.settings, { revision });
     const { color, level } = computer;
@@ -1042,7 +1181,12 @@ function enterComputer() {
   text($("#rematch-status"), "Swap colors at the same difficulty.");
   $("#change-settings").hidden = $("#engine-info").hidden = false;
   $("#name-panel").hidden = true;
-  $("#hint").addEventListener("click", () => void askStockfish(true));
+  $("#hint").addEventListener("click", () => {
+    if (!computer.hint) return void askStockfish(true);
+    computer.revealed = true;
+    renderHint();
+    renderComputer();
+  });
   $("#undo").addEventListener("click", () => void updateComputer("undo"));
   $("#retry-computer").addEventListener("click", () => {
     if (canMove()) void askStockfish(true);
@@ -1100,6 +1244,8 @@ function enterRoom() {
       state.generation++;
       state.cancelAnimation?.();
       room.connection = connection;
+      room.quality = room.peerQuality = 0;
+      $("#disconnect-note").hidden = true;
       room.pending = null;
       room.opponentConnected = false;
       state.busy = false;
@@ -1113,6 +1259,11 @@ function enterRoom() {
       room.messages = room.messages.then(() => {
         if (epoch === room.epoch) return receiveRoom(message, invite);
       }).catch(() => showFeedback("The room could not be updated. Try reloading.", "error"));
+    },
+    (quality, peer) => {
+      room.quality = quality;
+      room.peerQuality = peer;
+      renderConnections();
     }
   );
 }
@@ -1178,6 +1329,7 @@ async function syncRoom(message, invite) {
   room.color = message.color;
   room.opponentJoined = message.opponentJoined;
   room.opponentConnected = message.opponentConnected;
+  if (!room.opponentConnected) room.peerQuality = 0;
   room.resignedColor = message.resignedColor;
   updateClocks(message.clock, message.game.activeColor);
   room.offer = message.offer;
@@ -1247,14 +1399,27 @@ function sendMove(type, move) {
   render();
 }
 
+function stopReplay() {
+  clearTimeout(state.replayTimer);
+  state.replaying = false;
+}
+
 function acceptReview(frame) {
   if (frame.ply !== state.reviewPly) return;
   state.reviewFrame = frame;
+  if (frame.ply === state.moves.length) stopReplay();
   render();
+  if (elements.moves.open) scrollToCurrentMove();
+  // Advance only once the current position has actually arrived.
+  if (state.replaying) {
+    clearTimeout(state.replayTimer);
+    state.replayTimer = setTimeout(() => reviewPosition(frame.ply + 1, false, true), 1200);
+  }
 }
 
-async function reviewPosition(ply, scroll = false) {
-  if (!state.game || ply < 0 || ply > state.moves.length) return;
+async function reviewPosition(ply, scroll = false, autoplay = false) {
+  if (!state.game || state.busy || ply < 0 || ply > state.moves.length) return;
+  if (!autoplay) stopReplay();
   const gameId = state.game.gameId;
   state.reviewPly = ply;
   cancelPremove();
@@ -1280,6 +1445,7 @@ async function reviewPosition(ply, scroll = false) {
 }
 
 function exitReview() {
+  stopReplay();
   state.reviewPly = null;
   state.reviewFrame = null;
   render();
@@ -1553,10 +1719,18 @@ elements.flip.addEventListener("click", () => {
 for (const link of [$("#home-link"), $("#leave-room"), $("#result-home")]) {
   link.addEventListener("click", (event) => void leaveRoom(event));
 }
-$("#export").addEventListener("click", () => {
+function downloadGame() {
   exportGame(state.game, state.names, room?.resignedColor || (state.game.status === "RESIGNED" && computer?.color));
   elements.more.close();
-});
+}
+$("#export").addEventListener("click", downloadGame);
+$("#result-export").addEventListener("click", downloadGame);
+// Keep the final position above a phone's result sheet, including wrapped actions.
+new ResizeObserver(() => {
+  if (elements.result.open) {
+    $(".page-shell").style.setProperty("--result-height", elements.result.offsetHeight + "px");
+  }
+}).observe(elements.result);
 $("#show-result").addEventListener("click", () => elements.result.showModal());
 $("#play-again").addEventListener("click", () => {
   if (room) {
@@ -1573,6 +1747,25 @@ $("#review-result").addEventListener("click", () => {
   elements.result.close();
   void reviewPosition(0, true);
 });
+$("#review-first").addEventListener("click", () => void reviewPosition(0));
+$("#review-last").addEventListener("click", () => void reviewPosition(state.moves.length));
+$("#review-play").addEventListener("click", () => {
+  if (state.replaying) {
+    stopReplay();
+    renderReview();
+  } else {
+    state.replaying = true;
+    void reviewPosition(state.reviewPly >= state.moves.length ? 0 : state.reviewPly + 1, false, true);
+  }
+});
+document.addEventListener("keydown", event => {
+  if (state.reviewPly === null || event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey ||
+      document.querySelector("dialog:modal") || elements.board.contains(event.target)) return;
+  const steps = { ArrowLeft: "prev", ArrowRight: "next", Home: "first", End: "last", Escape: "exit" };
+  if (!Object.hasOwn(steps, event.key)) return;
+  event.preventDefault();
+  $("#review-" + steps[event.key]).click();
+});
 $("#review-prev").addEventListener("click", () => void reviewPosition(state.reviewPly - 1));
 $("#review-next").addEventListener("click", () => void reviewPosition(state.reviewPly + 1));
 $("#review-exit").addEventListener("click", () => {
@@ -1582,7 +1775,7 @@ $("#review-exit").addEventListener("click", () => {
 elements.history.addEventListener("click", (event) => {
   const move = event.target.closest("[data-ply]");
   if (move) {
-    elements.moves.close();
+    if (!wideHistory.matches) elements.moves.close();
     void reviewPosition(Number(move.dataset.ply), true);
   }
 });
@@ -1592,8 +1785,14 @@ function scrollToCurrentMove() {
   if (cell) elements.history.scrollTop = cell.offsetTop - (elements.history.clientHeight - cell.offsetHeight) / 2;
 }
 
+const wideHistory = matchMedia("(min-width: 960px) and (min-height: 601px)");
+wideHistory.addEventListener("change", () => elements.moves.close());
+elements.moves.addEventListener("close", () => $("#open-moves").setAttribute("aria-expanded", "false"));
 $("#open-moves").addEventListener("click", () => {
-  elements.moves.showModal();
+  if (elements.moves.open) return elements.moves.close();
+  if (wideHistory.matches) elements.moves.show();
+  else elements.moves.showModal();
+  $("#open-moves").setAttribute("aria-expanded", "true");
   scrollToCurrentMove();
 });
 render();

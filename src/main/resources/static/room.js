@@ -11,7 +11,7 @@ export function rememberGame(game, color, finished, level) {
   const key = level ? COMPUTER_GAME_KEY : color ? LAST_ROOM_KEY : LOCAL_GAME_KEY;
   const side = color || game.activeColor;
   const summary = {
-    id: game.gameId, moves: game.moveCount, finished, level,
+    id: game.gameId, moves: game.moveCount, finished, level, board: game.board, activity: game.activity,
     color: side[0] + side.slice(1).toLowerCase()
   };
   sessionStorage.setItem(key, game.gameId);
@@ -90,7 +90,7 @@ export function randomRoomId() {
   return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join("-");
 }
 
-export function connectRoom(handshake, onStatus, onMessage) {
+export function connectRoom(handshake, onStatus, onMessage, onQuality) {
   const endpoint = new URL("ws/chess", import.meta.url);
   endpoint.protocol = endpoint.protocol === "https:" ? "wss:" : "ws:";
   let socket;
@@ -103,10 +103,16 @@ export function connectRoom(handshake, onStatus, onMessage) {
     socket = connection;
     let lastMessage = Date.now();
     const joinTimeout = setTimeout(() => connection.close(), 12000);
+    let sentAt;
+    let quality = 0;
+    function ping() {
+      sentAt = performance.now();
+      connection.send(JSON.stringify({ type: "ping", quality }));
+    }
     const heartbeat = setInterval(() => {
       if (connection.readyState !== WebSocket.OPEN) return;
       if (Date.now() - lastMessage > 45000) connection.close();
-      else connection.send('{"type":"ping"}');
+      else ping();
     }, 15000);
 
     connection.addEventListener("open", () => connection.send(JSON.stringify(handshake())));
@@ -117,8 +123,15 @@ export function connectRoom(handshake, onStatus, onMessage) {
       if (message.type === "state") {
         clearTimeout(joinTimeout);
         retries = 0;
+        if (sentAt === undefined) ping();
       }
-      if (message.type !== "pong") onMessage(message);
+      if (message.type === "pong") {
+        const elapsed = performance.now() - sentAt;
+        const first = quality === 0;
+        quality = elapsed < 150 ? 3 : elapsed < 450 ? 2 : 1;
+        onQuality(quality, message.quality);
+        if (first) ping();
+      } else onMessage(message);
     });
     connection.addEventListener("close", () => {
       clearTimeout(joinTimeout);

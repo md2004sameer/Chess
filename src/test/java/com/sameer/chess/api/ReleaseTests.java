@@ -25,6 +25,20 @@ class ReleaseTests {
             List.of(new MoveDto("e2", "e4", null)), false, null, "River", "Sky", null);
 
     @Test
+    void roomsSavedBeforeActivityTrackingRemainPlayable() throws Exception {
+        var original = json.readValue("""
+                {"whiteSeatHash":"seat","blackSeatHash":"other","history":[{"from":"e2","to":"e4"}],
+                 "drawClaimed":false}
+                """, RoomStore.Snapshot.class);
+        assertEquals(1, original.revision());
+        assertNull(original.activity());
+        var updated = original.updateGame(List.of(original.history().getFirst(), new MoveDto("e7", "e5", null)),
+                false, null, null);
+        assertEquals(2, updated.revision());
+        assertEquals(updated, json.readValue(json.writeValueAsBytes(updated), RoomStore.Snapshot.class));
+    }
+
+    @Test
     void boundedCreationAndSeparateClients() throws Exception {
         TrafficLimits limits = new TrafficLimits();
         for (int n = 0; n < 30; n++) assertTrue(limits.allow("127.0.0.1", true));

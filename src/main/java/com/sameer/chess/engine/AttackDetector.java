@@ -1,5 +1,7 @@
 package com.sameer.chess.engine;
 
+import java.util.ArrayList;
+import java.util.List;
 import com.sameer.chess.board.Board;
 import com.sameer.chess.model.Color;
 import com.sameer.chess.model.Piece;
@@ -20,6 +22,23 @@ public final class AttackDetector {
             }
         }
         return false;
+    }
+
+    /** Include both attackers in a double check. */
+    public List<Position> checkingPieces(Board board, Color defender) {
+        Position king = findKing(board, defender);
+        if (king == null) return List.of();
+        List<Position> checks = new ArrayList<>(2);
+        for (int row = 0; row < 8; row++) {
+            for (int col = 0; col < 8; col++) {
+                Position from = new Position(row, col);
+                Piece piece = board.getPiece(from);
+                if (piece != null && piece.color() != defender && attacksSquare(board, from, king, piece)) {
+                    checks.add(from);
+                }
+            }
+        }
+        return List.copyOf(checks);
     }
 
     private boolean attacksSquare(Board board, Position from, Position target, Piece piece) {

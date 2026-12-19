@@ -1,5 +1,6 @@
 package com.sameer.chess.engine;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -12,6 +13,19 @@ import com.sameer.chess.model.Position;
 
 class AttackDetectorTests {
     private final AttackDetector detector = new AttackDetector();
+
+    @Test
+    void doubleCheckReportsBothAttackersButNotABlockedSlider() {
+        Board board = Board.empty();
+        board.setPiece(Position.parse("e1"), new Piece(Color.WHITE, PieceType.KING));
+        board.setPiece(Position.parse("e8"), new Piece(Color.BLACK, PieceType.ROOK));
+        board.setPiece(Position.parse("f3"), new Piece(Color.BLACK, PieceType.KNIGHT));
+        board.setPiece(Position.parse("b4"), new Piece(Color.BLACK, PieceType.BISHOP));
+        board.setPiece(Position.parse("c3"), new Piece(Color.WHITE, PieceType.PAWN));
+
+        assertEquals(java.util.List.of(Position.parse("e8"), Position.parse("f3")),
+                detector.checkingPieces(board, Color.WHITE));
+    }
 
     @Test
     void pawnAttacksAnEmptyDiagonalSquare() {

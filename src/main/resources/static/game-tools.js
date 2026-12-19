@@ -66,6 +66,11 @@ export function setupSound(button) {
   return (status, capture) => {
     if (!enabled || context?.state !== "running") return;
     const now = context.currentTime;
+    if (status === "CLOCK") {
+      note(now, 880, .09, .09);
+      note(now + .12, 1175, .12, .08);
+      return;
+    }
     if (capture) {
       note(now, 286, .12, .19, 165);
       note(now, 1250, .05, .06, 930);

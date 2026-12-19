@@ -84,6 +84,8 @@
           </button>
           <button id="show-result" class="button button-primary" type="button" aria-haspopup="dialog" hidden>Game result</button>
         </div>
+        <p id="disconnect-note" hidden></p>
+        <p id="waiting-note" hidden>Share the invitation to start. Your seat link is under More.</p>
         <div id="computer-tools" hidden>
           <p id="computer-message" role="status"></p>
           <button id="retry-computer" type="button" class="text-button" hidden>Retry</button>
@@ -95,16 +97,22 @@
           <button id="cancel-premove" class="text-button" type="button" hidden>Cancel premove</button>
         </div>
         <div id="review-controls" class="review-controls" aria-label="Review position" hidden>
-          <button id="review-prev" class="icon-button" type="button" aria-label="Previous position">←</button>
+          <span id="review-live" hidden></span>
           <span id="review-position" role="status"></span>
-          <button id="review-next" class="icon-button" type="button" aria-label="Next position">→</button>
+          <div class="review-buttons" role="group" aria-label="Review controls">
+            <button id="review-first" class="icon-button" type="button" aria-label="Starting position" title="First (Home)">⇤</button>
+            <button id="review-prev" class="icon-button" type="button" aria-label="Previous position">←</button>
+            <button id="review-play" type="button" class="text-button" hidden>Replay</button>
+            <button id="review-next" class="icon-button" type="button" aria-label="Next position">→</button>
+            <button id="review-last" class="icon-button" type="button" aria-label="Last position" title="Last (End)">⇥</button>
+          </div>
           <button id="review-exit" class="text-button" type="button">Exit review</button>
         </div>
         <div class="game-actions" role="group" aria-label="Game actions">
           <div class="practice-actions" hidden>
             <button id="hint" type="button">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 17c0-4-4-4-4-9a7 7 0 0 1 14 0c0 5-4 5-4 9zm1 4h4"/></svg>
-              Hint
+              <span id="hint-label">Hint</span>
             </button>
             <button id="undo" type="button">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9h10a6 6 0 1 1 0 12h-3M9 4 4 9l5 5"/></svg>
@@ -126,17 +134,16 @@
         </div>
       </aside>
     </section>
+    <dialog id="moves-dialog" class="game-dialog" aria-label="Moves">
+      <form method="dialog">
+        <button class="icon-button result-dismiss" aria-label="Close moves" autofocus>×</button>
+      </form>
+      <section id="history-panel" aria-labelledby="history-title">
+        <h2 id="history-title">Moves <span id="move-count" class="move-count">0</span></h2>
+        <div id="move-history" class="move-history"></div>
+      </section>
+    </dialog>
   </main>
-
-  <dialog id="moves-dialog" class="game-dialog" aria-label="Moves">
-    <form method="dialog">
-      <button class="icon-button result-dismiss" aria-label="Close moves" autofocus>×</button>
-    </form>
-    <section id="history-panel" aria-labelledby="history-title">
-      <h2 id="history-title">Moves <span id="move-count" class="move-count">0</span></h2>
-      <div id="move-history" class="move-history"></div>
-    </section>
-  </dialog>
 
   <dialog id="more-dialog" class="game-dialog" aria-labelledby="more-title">
     <form method="dialog">
@@ -145,7 +152,15 @@
     <h2 id="more-title">Game options</h2>
     <div class="options">
       <button id="open-appearance" type="button" aria-haspopup="dialog">Appearance</button>
+      <label class="desktop-size">Board size
+        <select id="board-size">
+          <option value="compact">Compact</option>
+          <option value="normal" selected>Standard</option>
+          <option value="large">Large</option>
+        </select>
+      </label>
       <button id="sound" type="button" aria-pressed="true">Sound on</button>
+      <button id="time-alerts" type="button" aria-pressed="false" hidden>Clock alerts off</button>
       <details id="name-panel" class="panel-details">
         <summary id="name-title">Player names</summary>
         <form id="name-form" class="name-form">
@@ -156,6 +171,7 @@
         </form>
       </details>
       <div id="room-rejoin" hidden>
+        <p>Keep your seat link private. Anyone with it can play as you.</p>
         <button id="copy-rejoin" type="button">Copy private rejoin link</button>
         <input id="rejoin-link" class="room-link" type="url" aria-label="Private rejoin link" readonly hidden>
         <p id="rejoin-feedback" role="status"></p>
@@ -172,8 +188,8 @@
     <form>
       <button type="button" class="icon-button result-dismiss" aria-label="Close appearance">×</button>
       <h2 id="appearance-title">Appearance</h2>
-      <div class="appearance-preview" aria-hidden="true"></div>
-      <label for="pieces">Signature pieces</label>
+      <button type="button" class="appearance-preview" aria-label="Preview move animation"></button>
+      <label for="pieces">Pieces</label>
       <select id="pieces" name="pieces" autofocus>
         <option value="signature">Standard</option>
         <option value="ivory">Ivory &amp; Walnut</option>
@@ -181,6 +197,7 @@
         <option value="rose">Rose &amp; Plum</option>
         <option value="bold">Bold</option>
       </select>
+      <div class="swatches" id="piece-samples" role="group" aria-label="Piece samples"></div>
       <label for="board-theme">Board</label>
       <select id="board-theme" name="board">
         <option value="forest">Forest Green</option>
@@ -188,7 +205,9 @@
         <option value="ocean">Ocean Blue</option>
         <option value="midnight">Midnight</option>
         <option value="sandstone">Sandstone</option>
+        <option value="contrast">High contrast</option>
       </select>
+      <div class="swatches" id="board-samples" role="group" aria-label="Board samples"></div>
       <label for="animation-speed">Move animation</label>
       <select id="animation-speed" name="speed">
         <option value="slow">Slow</option>
@@ -196,6 +215,22 @@
         <option value="fast">Fast</option>
         <option value="off">Off</option>
       </select>
+      <button type="button" id="preview-motion" class="text-button">Test move</button>
+      <details id="marker-options">
+        <summary>Move highlights</summary>
+        <label for="highlight-color">Last move</label>
+        <select id="highlight-color" name="highlight">
+          <option value="gold">Gold</option>
+          <option value="blue">Blue</option>
+          <option value="pink">Pink</option>
+        </select>
+        <label for="legal-color">Legal moves</label>
+        <select id="legal-color" name="legal">
+          <option value="ink">Ink</option>
+          <option value="blue">Blue</option>
+          <option value="red">Red</option>
+        </select>
+      </details>
       <div class="dialog-actions">
         <button type="button" id="reset-appearance" class="text-button">Reset</button>
         <button class="button button-primary" type="submit">Apply</button>
@@ -226,14 +261,20 @@
     <form method="dialog">
       <button class="result-dismiss icon-button" value="close" aria-label="Close game result" autofocus>×</button>
     </form>
-    <p class="eyebrow">Game over</p>
+    <p class="eyebrow"><span id="result-symbol" aria-hidden="true"></span> Game over</p>
     <h2 id="result-title"></h2>
     <p id="result-reason"></p>
+    <dl class="result-stats">
+      <div><dt>Moves</dt><dd id="result-moves"></dd></div>
+      <div><dt>Duration</dt><dd id="result-duration"></dd></div>
+      <div><dt>Captures</dt><dd id="result-captures"></dd></div>
+    </dl>
     <p id="rematch-status" role="status"></p>
     <div class="result-actions">
       <button id="play-again" class="button button-primary" type="button">Rematch</button>
       <a id="change-settings" class="button button-secondary" href="./#computer" hidden>Change settings</a>
       <button id="review-result" class="button button-secondary" type="button">Review game</button>
+      <button id="result-export" class="button button-secondary" type="button">Export PGN</button>
       <a id="result-home" class="text-button" href="./">Return home</a>
     </div>
   </dialog>

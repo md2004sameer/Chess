@@ -26,7 +26,7 @@ test("a hint arriving during a drag keeps the pawn in hand", async ({ page }) =>
   await page.locator("#hint").click();
   await startDrag(page);
   release();
-  await expect(page.locator(".square.hint")).toHaveCount(2, { timeout: 10000 });
+  await expect(page.locator(".square.hint")).toHaveCount(1, { timeout: 10000 });
   await expect(page.locator(".drag-piece")).toHaveCount(1);
   await page.mouse.up();
   await expect(page.locator(".move-cell").first()).toHaveText("e4");

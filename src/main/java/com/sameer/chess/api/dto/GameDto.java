@@ -13,11 +13,11 @@ public record GameDto(
         int moveCount,
         boolean canClaimDraw,
         List<String> sanHistory,
-        List<PieceDto> capturedPieces) {
+        List<PieceDto> capturedPieces, List<String> checkers, GameActivity activity) {
 
     public GameDto(String gameId, String status, String activeColor,
                    List<List<PieceDto>> board, int moveCount, boolean canClaimDraw, List<String> sanHistory) {
-        this(gameId, status, activeColor, board, moveCount, canClaimDraw, sanHistory, List.of());
+        this(gameId, status, activeColor, board, moveCount, canClaimDraw, sanHistory, List.of(), List.of(), null);
     }
 
     public GameDto(String gameId, String status, String activeColor,
@@ -36,5 +36,6 @@ public record GameDto(
                 .toList();
         sanHistory = List.copyOf(sanHistory);
         capturedPieces = List.copyOf(capturedPieces);
+        checkers = List.copyOf(checkers);
     }
 }
