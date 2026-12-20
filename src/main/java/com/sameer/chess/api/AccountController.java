@@ -73,9 +73,12 @@ final class AccountController {
 
     @PostMapping({"/api/auth/logout", "/api/v1/auth/logout"})
     @ResponseStatus(NO_CONTENT)
-    void logout(@AuthenticationPrincipal Player player, HttpServletRequest request) {
+    void logout(@AuthenticationPrincipal Player player, HttpServletRequest request, HttpServletResponse response) {
         if (player != null) tokens.logout(player);
-        if (request.getHeader("Authorization") == null && request.getSession(false) != null) request.getSession().invalidate();
+        if (request.getHeader("Authorization") == null) {
+            GameOwner.guestCookie(request, response, null);
+            if (request.getSession(false) != null) request.getSession().invalidate();
+        }
     }
 
     @PostMapping("/api/v1/auth/verify-email")

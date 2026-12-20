@@ -83,7 +83,7 @@ async function api(path = "", options = {}) {
     response = await secureFetch(API + path, {
       signal: AbortSignal.timeout(12000),
       ...options,
-      headers: { Accept: "application/json", ...(options.body && { "Content-Type": "application/json" }) }
+      headers: { Accept: "application/json", ...options.headers, ...(options.body && { "Content-Type": "application/json" }) }
     });
   } catch {
     throw new ApiError(0, "Can't reach the chess server. Try again.");
@@ -959,7 +959,8 @@ async function mutateLocal(type, move) {
   showFeedback();
   render();
   const target = type === "move" ? "/moves" : "/" + type;
-  const options = { method: "POST", ...(move && { body: JSON.stringify(move) }) };
+  const options = { method: "POST", headers: { "X-Game-Revision": String(previous.moveCount) },
+    ...(move && { body: JSON.stringify(move) }) };
   try {
     const game = await api(path + target, options);
     if (type !== "move") return await applyGame(game, state.moves, []);
@@ -969,7 +970,9 @@ async function mutateLocal(type, move) {
     // Read back the position instead of submitting an unversioned action twice.
     try {
       await refreshLocal(previous.gameId, true);
-      if (state.game.moveCount === previous.moveCount && !terminal()) {
+      if (error.status === 409 && !terminal()) {
+        showFeedback("Another tab changed this board. The latest position is shown.", "error", 4500);
+      } else if (state.game.moveCount === previous.moveCount && !terminal()) {
         showFeedback(transient(error) ? "Move not received. Please try again." : error.message, "error", 4500);
       }
     } catch (refreshError) {

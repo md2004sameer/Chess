@@ -152,6 +152,14 @@ async function load() {
   if (!own && !user) return list(0);
   render(await api(own ? "/me" : "/" + encodeURIComponent(user)));
   $("#follow").hidden = own || !username;
+  $("#history-link").hidden = !own;
+  const base = "/" + encodeURIComponent(profile.username);
+  const stats = await api(base + "/stats");
+  $("#record").textContent = stats.totalGames + " completed · " + stats.wins + " wins · " + stats.losses + " losses · " + stats.draws + " draws";
+  if (username && !own) {
+    const h = await api(base + "/head-to-head");
+    $("#versus").textContent = h.totalGames ? "Your record against this player · " + h.wins + "W / " + h.losses + "L / " + h.draws + "D" : "";
+  }
 }
 window.addEventListener("pageshow", event => {
   if (event.persisted) location.reload();

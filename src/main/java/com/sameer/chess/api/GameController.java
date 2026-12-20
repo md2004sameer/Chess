@@ -9,6 +9,7 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RestController;
 import com.sameer.chess.api.dto.GameDto;
 import com.sameer.chess.api.dto.MoveDto;
@@ -57,18 +58,21 @@ public final class GameController {
     }
 
     @PostMapping("/{gameId}/moves")
-    public GameDto playMove(@PathVariable("gameId") UUID gameId, @RequestBody(required = false) MoveRequest request) {
-        return gameService.playMove(gameId, request);
+    public GameDto playMove(@PathVariable("gameId") UUID gameId, @RequestBody(required = false) MoveRequest request,
+            @RequestHeader(name="X-Game-Revision", required=false) Long revision) {
+        return gameService.playMove(gameId, request, revision);
     }
 
     @PostMapping("/{gameId}/draw")
-    public GameDto claimDraw(@PathVariable("gameId") UUID gameId) {
-        return gameService.claimDraw(gameId);
+    public GameDto claimDraw(@PathVariable("gameId") UUID gameId,
+            @RequestHeader(name="X-Game-Revision", required=false) Long revision) {
+        return gameService.claimDraw(gameId, revision);
     }
 
     @PostMapping("/{gameId}/resign")
-    public GameDto resign(@PathVariable("gameId") UUID gameId) {
-        return gameService.resign(gameId);
+    public GameDto resign(@PathVariable("gameId") UUID gameId,
+            @RequestHeader(name="X-Game-Revision", required=false) Long revision) {
+        return gameService.resign(gameId, revision);
     }
 
     @GetMapping("/{gameId}/moves")

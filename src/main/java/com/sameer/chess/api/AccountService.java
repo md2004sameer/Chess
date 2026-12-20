@@ -77,12 +77,11 @@ final class AccountService {
         if (username == null) throw new InvalidRequestException("Choose a different username using 3–24 letters, numbers or underscores.");
         String email = email(address);
         String encoded = hash(password);
-        store.tx(db -> {
+        mail.dispatch(store.tx(db -> {
             String id = UUID.randomUUID().toString();
             update(db, "INSERT INTO chess_accounts(account_id,username,email,password_hash) VALUES (?,?,?,?)", id, username, email, encoded);
-            challenge(db, id, email, "verify");
-            return null;
-        });
+            return challenge(db, id, email, "verify");
+        }));
     }
 
     Login login(String input, String password) {
@@ -114,22 +113,22 @@ final class AccountService {
         });
     }
 
-    private void challenge(Connection db, String id, String email, String purpose) throws SQLException {
+    private AccountMail.Delivery challenge(Connection db, String id, String email, String purpose) throws SQLException {
         String raw = secret();
         long expires = System.currentTimeMillis() + (purpose.equals("reset") ? Duration.ofMinutes(30) : Duration.ofHours(24)).toMillis();
         update(db, "DELETE FROM chess_challenges WHERE account_id=? AND purpose=?", id, purpose);
         update(db, "INSERT INTO chess_challenges(account_id,purpose,email,digest,expires) VALUES (?,?,?,?,?)",
                 id, purpose, email, digest(raw), expires);
-        mail.send(email, purpose, raw, expires);
+        return mail.prepare(email, purpose, raw, expires);
     }
 
     void requestLink(String input, boolean reset) {
         String email = email(input);
-        store.tx(db -> {
+        mail.dispatch(store.tx(db -> {
             Account a = account(db, "email=?", email);
-            if (a != null && a.verified() == reset) challenge(db, a.id(), email, reset ? "reset" : "verify");
+            if (a != null && a.verified() == reset) return challenge(db, a.id(), email, reset ? "reset" : "verify");
             return null;
-        });
+        }));
     }
 
     private static void revoke(Connection db, String id) throws SQLException {
@@ -171,12 +170,11 @@ final class AccountService {
 
     void changeEmail(Player player, String current, String address) {
         String target = email(address);
-        store.tx(db -> {
+        mail.dispatch(store.tx(db -> {
             confirm(account(db, "account_id=?", player.id()), current);
             if (one(db, "SELECT 1 FROM chess_accounts WHERE email=?", r -> true, target) != null) throw AccountProblem.conflict();
-            challenge(db, player.id(), target, "change");
-            return null;
-        });
+            return challenge(db, player.id(), target, "change");
+        }));
     }
 
     String delete(Player player, String current) {

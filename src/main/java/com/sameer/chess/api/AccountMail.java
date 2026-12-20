@@ -1,5 +1,9 @@
 package com.sameer.chess.api;
 
+import jakarta.annotation.PreDestroy;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
 import java.io.IOException;
 import java.net.URI;
 import java.nio.file.Files;
@@ -38,27 +42,65 @@ final class AccountMail {
         return "localhost".equals(host) || "127.0.0.1".equals(host);
     }
 
-    void send(String address, String purpose, String token, long expires) {
+    private final ScheduledThreadPoolExecutor workers = new ScheduledThreadPoolExecutor(2,
+            Thread.ofPlatform().daemon().name("account-mail-", 0).factory());
+    private final Semaphore capacity = new Semaphore(512);
+
+    @PreDestroy void close() { workers.shutdownNow(); }
+
+    // Keep raw verification links out of database rows and logs.
+    final class Delivery {
+        private final SimpleMailMessage message;
+        private final long expires;
+
+        Delivery(SimpleMailMessage message, long expires) {
+            this.message = message;
+            this.expires = expires;
+        }
+
+        void attempt(int number) {
+            try {
+                if (System.currentTimeMillis() < expires) sender.send(message);
+            } catch (MailException failure) {
+                if (number < 3 && !workers.isShutdown()) {
+                    workers.schedule(() -> attempt(number + 1), 1L << (2 * number), TimeUnit.SECONDS);
+                    return;
+                }
+                org.slf4j.LoggerFactory.getLogger(AccountMail.class).warn("Account mail retries exhausted");
+            }
+            capacity.release();
+        }
+    }
+
+    // Called only after the challenge transaction has committed and released its connection.
+    void dispatch(Delivery delivery) {
+        if (delivery == null) return;
+        if (sender == null) {
+            try {
+                Files.createDirectories(outbox);
+                Files.writeString(Files.createTempFile(outbox, "mail-", ".txt"),
+                        "To: " + delivery.message.getTo()[0] + "\n" + delivery.message.getText());
+            } catch (IOException e) {
+                throw AccountProblem.unavailable();
+            }
+            return;
+        }
+        if (!capacity.tryAcquire()) throw AccountProblem.unavailable();
+        workers.execute(() -> delivery.attempt(0));
+    }
+
+    Delivery prepare(String address, String purpose, String token, long expires) {
         boolean reset = purpose.equals("reset");
         String title = reset ? "Reset your Square One password" : "Verify your Square One email";
         String body = title + " by opening this link before " + Instant.ofEpochMilli(expires) + ".\n\n"
                 + origin + "/#" + (reset ? "reset" : "verify") + "=" + token
                 + "\n\nIf you did not request this, ignore this message.";
-        try {
-            if (sender == null) {
-                if (!isLocal()) throw AccountProblem.unavailable();
-                Files.createDirectories(outbox);
-                Files.writeString(Files.createTempFile(outbox, "mail-", ".txt"), "To: " + address + "\n" + body);
-                return;
-            }
-            var message = new SimpleMailMessage();
-            message.setFrom(from);
-            message.setTo(address);
-            message.setSubject(title);
-            message.setText(body);
-            sender.send(message);
-        } catch (IOException | MailException e) {
-            throw AccountProblem.unavailable();
-        }
+        if (sender == null && !isLocal()) throw AccountProblem.unavailable();
+        var message = new SimpleMailMessage();
+        message.setFrom(from);
+        message.setTo(address);
+        message.setSubject(title);
+        message.setText(body);
+        return new Delivery(message, expires);
     }
 }

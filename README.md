@@ -72,7 +72,11 @@ Position repetition keys include the board placement, side to move, castling rig
 
 ## Guest play and accounts
 
-All three game modes work immediately as a guest. Use **Sign in** on the home page to create an account or return to one. Usernames are case-insensitive and accept 3–24 ASCII letters, digits or underscores. Passwords are 15–128 characters. The app stores salted PBKDF2-HMAC-SHA256 hashes with 600,000 iterations. There is no email or password recovery service.
+All three game modes work as a guest. Choose **Sign in** to register with a unique email and username. Usernames accept 3–24 letters (ASCII), digits or underscores. Both identifiers are case-insensitive. New passwords must have at least 6 characters and fit in 72 UTF-8 bytes. The app stores BCrypt hashes with cost 11.
+
+Open the verification link and confirm before signing in with your username or email. **For local development**, check the newest file in `./data/rooms/outbox` for the link. Verification and email changes expire after 24 hours. Password reset links expire after 30 minutes. Each link works once.
+
+Use **Players** to search public profiles and follow other players. **My profile** lets you edit your details, upload a photo, make your profile private or manage your account. Private profiles and avatars are visible only to their owners. New registrations become public after verification. Existing accounts start private and can add an email for recovery.
 
 A guest board belongs to its browser session. Signing in preserves access to existing guest boards in that session. Boards created while signed in belong to that account and can be resumed on another device. The home page offers the most recently used local and computer board if still active. Both kinds of board expire on a server restart or after 24 hours idle. Signing out ends the current session, including its access to guest boards. Online rooms still use private seat tokens and rejoin links. The proposed display name is editable and does not prove account ownership.
 
@@ -197,15 +201,48 @@ This is an example of the response item shape, not the full opening legal-move l
 
 ### Calling the API
 
-All clients, including guests, must keep the HttpOnly session cookie. Read the CSRF token from `GET /api/auth/session` and send it in `X-CSRF-TOKEN` on each POST. Fetch a new token after login, logout or expiry.
+Guest and browser clients keep the HttpOnly session cookie. Read the CSRF token from `GET /api/auth/session` and send it in `X-CSRF-TOKEN` on POST, PUT, PATCH and DELETE requests. Fetch a new token after login, logout or expiry. API clients can use bearer tokens as described below.
 
 | Method | Route | Behavior |
 |---|---|---|
-| GET | `/api/auth/session` | Returns the current username or null and a CSRF token. |
-| POST | `/api/auth/register` | Accepts JSON with `username` and `password`. Returns 201 on creation. |
-| POST | `/api/auth/login` | Accepts URL-encoded form fields `username` and `password`. Returns 204 on success. |
+| GET | `/api/auth/session` | Returns the current username or null, a CSRF token and the Google sign-in flag. |
+| POST | `/api/auth/register` | Accepts JSON with `username`, `email` and `password`. Returns 201 on creation. |
+| POST | `/api/auth/login` | Accepts URL-encoded form fields `username` (or email in this field) and `password`. Returns 204 on success. |
 | POST | `/api/auth/logout` | Ends the session and returns 204. |
 | GET | `/api/games/recent`, `/api/computer/recent` | Returns a signed-in player's latest board summary or an empty body. |
+
+#### Token authentication
+
+Send JSON to `/api/v1/auth` using POST. Public authentication requests need no cookie. Send `Authorization: Bearer <accessToken>` for authenticated API calls including logout. Bearer requests do not need a CSRF token.
+
+| Path | Fields | Result |
+|---|---|---|
+| `/signup` | `username`, `email`, `password` | 201 and a verification message. A duplicate identifier returns 409. |
+| `/verify-email` | `token` | 204 after confirming registration or an email change. |
+| `/resend-verification`, `/forgot-password` | `email` | 202. Eligible accounts receive a new link. |
+| `/reset-password` | `token`, `newPassword` | 204 and all logins revoked. |
+| `/login` | `identifier` (username or email), `password` | Returns `accessToken`, `refreshToken`, `tokenType`, `expiresIn` (seconds) and `refreshExpiresAt` (epoch milliseconds). |
+| `/refresh` | `refreshToken` | Returns a replacement pair. Discard both old tokens. |
+| `/logout` | No body | 204 and both tokens revoked for that login. |
+
+Access lasts up to 15 minutes. Refresh tokens expire 30 days after login. Refresh once at a time because reusing a spent refresh token revokes that login, including its latest pair.
+
+#### Player profiles
+
+All paths below start with `/api/v1/users`. Public reads omit email. Profile responses include `username`, `avatarUrl` when present, `createdAt`, `updatedAt`, `followersCount`, `followingCount`, `following` and the editable fields below.
+
+| Method | Path | Behavior |
+|---|---|---|
+| GET | `?q=alex&page=0&size=20` | Search public usernames. Returns `items`, `page`, `size` and `total`. Pages start at zero and size ranges from 1 to 50. |
+| GET | `/{username}`, `/{username}/avatar` | Read a visible profile or its PNG. |
+| GET | `/me` | Read your own profile, including email and verification status. |
+| PUT | `/me` | Replace `displayName` (60 characters), `bio` (500), `location` (80), `links` (up to five HTTPS URLs, 500 each) and `privateProfile` (boolean). |
+| PATCH | `/me/avatar` | Send multipart field `avatar`. JPEG and PNG uploads up to 2 MB and 4096 pixels per side are cropped to 256 × 256. |
+| POST, DELETE | `/{username}/follow` | Follow or unfollow a player. |
+| PATCH | `/me/password`, `/me/email` | Send `currentPassword` with `newPassword` or `newEmail`. Address changes take effect after verification. Both changes end all logins when complete. |
+| DELETE | `/me` | Send `currentPassword` to delete the account, revoke logins and remove follows and the avatar. |
+
+#### Guest game example
 
 This example starts a guest game and plays a move using curl and Python 3.
 
@@ -368,17 +405,26 @@ The Dockerfile uses a Java 21 JDK image to build the JAR and a Java 21 JRE image
 
 Run one instance of the JAR or Docker image behind the host's TLS proxy. Forward HTTP and WebSocket upgrades to the same port, preserve the public host, and send the usual `X-Forwarded-Proto`, `X-Forwarded-For`, and `X-Forwarded-Port` headers. If deploying under a path such as `/chess`, set `SERVER_SERVLET_CONTEXT_PATH=/chess` and forward that path intact.
 
-For PostgreSQL, apply [001_rooms.sql](db/migrations/001_rooms.sql) and [002_accounts.sql](db/migrations/002_accounts.sql) on the direct connection. Grant SELECT and INSERT on `chess_accounts` to the application role. Missing account storage leaves guest play available. Give the application role SELECT, INSERT, UPDATE and DELETE on `chess_rooms`. Set `CHESS_JDBC_URL` to a pooled JDBC URL such as `jdbc:postgresql://HOST/neondb?sslmode=verify-full&sslfactory=org.postgresql.ssl.DefaultJavaSSLFactory`. Supply `CHESS_JDBC_USER` and `CHESS_JDBC_PASSWORD` through the hosting secret settings. The app checks the room schema on startup.
+For PostgreSQL, back up the database and apply [001_rooms.sql](db/migrations/001_rooms.sql), [002_accounts.sql](db/migrations/002_accounts.sql) and [003_identity.sql](db/migrations/003_identity.sql) in order over the direct connection before starting the new JAR. Installations already on 002 need only 003. Grant the app role `SELECT, INSERT, UPDATE, DELETE` on `chess_rooms`, `chess_accounts`, `chess_follows`, `chess_challenges`, `chess_logins` and `chess_used_refresh`. Configure `CHESS_JDBC_URL` with a pooled URL such as `jdbc:postgresql://HOST/neondb?sslmode=verify-full&sslfactory=org.postgresql.ssl.DefaultJavaSSLFactory`. Supply `CHESS_JDBC_USER` and `CHESS_JDBC_PASSWORD` through hosting secrets. The app checks room and account storage at startup.
 
-Without a database the default is `./data/rooms`. Account hashes are kept in its private `accounts` subdirectory. Restrict access to this data directory and keep it outside the web root. Set `CHESS_ROOM_DATA_DIR` to a writable directory on persistent storage. For Docker, mount the directory or volume where the container user `10001` can write. Open the public HTTPS page before creating an invite so its link uses the public address and the client connects over secure WebSockets.
+Without PostgreSQL the app uses `./data/rooms` and a file-backed H2 database in `accounts`. Startup imports legacy `player-*.hash` files once and leaves the originals in place. Existing PBKDF2 hashes upgrade on successful login when the password fits the BCrypt byte limit. Restrict access to this data directory and keep it outside the web root. Set `CHESS_ROOM_DATA_DIR` to a writable directory on persistent storage. For Docker, mount the directory or volume where the container user `10001` can write. Open the public HTTPS page before creating an invite so its link uses the public address and the client connects over secure WebSockets.
 
 Render's Free web service clears local files on restart, redeploy, or idle spin-down. Use PostgreSQL for rejoin across deployments. File snapshots are not automatically imported. Online snapshots expire after 30 days without updates when no longer cached. Disconnected rooms leave memory after 30 minutes. Local games expire after 24 hours idle or a restart.
 
-Use `GET /health` for HTTP liveness. It returns `{"status":"UP"}` without waking the database. Each address can make up to 600 API requests and WebSocket messages per minute, including up to 30 game creations or rematch requests. Login and registration share a limit of 15 attempts per minute per address. REST returns HTTP 429 with Retry-After when limited.
+Use `GET /health` for HTTP liveness. It returns `{"status":"UP"}` without waking the database. Each address can make up to 600 API requests and WebSocket messages per minute, including up to 30 game creations or rematch requests. Login, registration, email verification, recovery and credential changes including account deletion share a limit of 15 attempts per minute per address. REST returns HTTP 429 with Retry-After when limited.
+
+### Account services
+
+Configure secrets on the server. Keep the data directory private even when using PostgreSQL.
+
+- **Email** — Set `CHESS_PUBLIC_URL` to the public HTTPS base URL, `CHESS_MAIL_FROM` to a sender address and `SPRING_MAIL_HOST`, `SPRING_MAIL_PORT` (typically 587), `SPRING_MAIL_USERNAME` and `SPRING_MAIL_PASSWORD` for authenticated SMTP with STARTTLS. Without an SMTP host, only localhost and 127.0.0.1 base URLs support delivery, via files in `CHESS_ROOM_DATA_DIR/outbox`. These files contain live links. The default base URL is `http://localhost:8080`.
+- **Redis** — Set `CHESS_REDIS_URL` for logout blacklisting. Docker Compose provides Redis automatically. A standalone server without Redis uses SQL revocation only.
+- **Avatars** — Set `CHESS_S3_BUCKET` and `CHESS_S3_REGION` (default `us-east-1`). Give the AWS SDK credentials via an instance role or environment variables with GetObject, PutObject and DeleteObject permissions on `avatars/*`. Keep the bucket private. For a path-style compatible service set `CHESS_S3_ENDPOINT`. Without a bucket, avatars use `CHESS_ROOM_DATA_DIR/avatars`.
+- **Google sign-in** — Set `SPRING_SECURITY_OAUTH2_CLIENT_REGISTRATION_GOOGLE_CLIENTID` and `SPRING_SECURITY_OAUTH2_CLIENT_REGISTRATION_GOOGLE_CLIENTSECRET`. Register the public base URL followed by `/login/oauth2/code/google` as the redirect URI. Google sign-in requires a verified email and creates a separate identity. An existing password account with that email must use its original sign-in method. New Google users can use password reset to set a password for account management.
 
 ## Tests
 
-Run the Java tests with `./gradlew test`. Set `CHESS_TEST_JDBC_URL`, `CHESS_TEST_USER` and `CHESS_TEST_PASSWORD` for the PostgreSQL test using a disposable migrated database. To run the browser checks against a fresh JAR, run `./gradlew bootJar`, `npm ci`, `npx playwright install` and `npm test`. CI runs both suites using a temporary PostgreSQL service.
+Run the Java tests with `./gradlew test`. Set `CHESS_TEST_JDBC_URL`, `CHESS_TEST_USER` and `CHESS_TEST_PASSWORD` for the PostgreSQL test using a disposable migrated database. To run the browser checks against a fresh JAR, run `./gradlew bootJar`, `npm ci`, `npx playwright install` and `npm test`. CI runs both suites with temporary PostgreSQL and Redis services.
 
 Run the Java suite:
 

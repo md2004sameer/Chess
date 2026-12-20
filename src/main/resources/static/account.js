@@ -41,7 +41,7 @@ function showForm(next, message = "") {
   $("#resend").hidden = mode !== "login";
   $("#google-login").hidden = !identity || !google;
   form.hidden = Boolean(signedIn);
-  logout.hidden = $("#my-profile").hidden = !signedIn;
+  logout.hidden = $("#my-history").hidden = $("#my-profile").hidden = !signedIn;
   submit.textContent = labels[mode];
   $("#account-title").textContent = signedIn ? player : labels[mode];
   note.textContent = message || (signedIn ? "View your profile, edit your details or manage your account."

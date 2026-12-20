@@ -19,7 +19,8 @@ final class LoginFilter extends OncePerRequestFilter {
 
     @Override
     protected boolean shouldNotFilter(HttpServletRequest request) {
-        return !request.getRequestURI().startsWith(request.getContextPath() + "/api/");
+        return !request.getRequestURI().startsWith(request.getContextPath() + "/api/")
+                && !request.getRequestURI().equals(request.getContextPath() + "/ws/chess");
     }
 
     @Override

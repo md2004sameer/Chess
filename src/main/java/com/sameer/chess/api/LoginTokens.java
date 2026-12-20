@@ -35,6 +35,15 @@ final class LoginTokens {
         redis = redisUrl.isBlank() ? null : RedisClient.create(redisUrl);
     }
 
+    String readiness() {
+        if (redis == null) return "DISABLED";
+        try {
+            return "PONG".equals(redis.ping()) ? "UP" : "DOWN";
+        } catch (JedisException ex) {
+            return "DOWN";
+        }
+    }
+
     @PreDestroy void close() { if (redis != null) redis.close(); }
 
     record Player(String id, String username, String family) implements java.security.Principal {

@@ -141,6 +141,15 @@ public final class Game {
         return new MoveResult(true, "Move accepted.", state.getStatus());
     }
 
+    /** Resolve SAN against legal moves, including disambiguation, castling and promotions. */
+    public boolean playSan(String san) {
+        String base = san.replaceFirst("[+#]$", "");
+        for (Move move : legalMoves()) {
+            if (sanFor(move).equals(base)) return play(move).accepted();
+        }
+        return false;
+    }
+
     private String sanFor(Move move) {
         var board = state.getBoard();
         var piece = board.getPiece(move.from());

@@ -31,7 +31,7 @@ final class ComputerGame {
     record Snapshot(GameDto game, List<MoveDto> moves, List<MoveDto> legal,
                     Settings settings, long revision, RoomClock clock, PositionDto undoFrame) {}
 
-    private final UUID id = UUID.randomUUID();
+    private final UUID id;
     private final Settings settings;
     private Game game = Game.newGame();
     private RoomClock clock;
@@ -39,7 +39,27 @@ final class ComputerGame {
     private GameActivity activity = GameActivity.waiting();
     private volatile long lastUsed = System.currentTimeMillis();
 
+    ComputerGame(SavedGame saved) {
+        id = saved.id();
+        settings = saved.settings();
+        game = saved.restore();
+        activity = saved.activity();
+        revision = saved.revision();
+        clock = saved.clock();
+    }
+
+    SavedGame save(String player) {
+        String engine = "Stockfish " + settings.level();
+        boolean white = settings.color() == Color.WHITE;
+        return SavedGame.capture(id, "COMPUTER", game, activity, revision, settings.color(),
+                white ? player : engine, white ? engine : player,
+                game.status() == com.sameer.chess.model.GameStatus.RESIGNED ? settings.color() : null, settings, clock);
+    }
+
+    long revision() { return revision; }
+
     ComputerGame(Settings settings) {
+        id = UUID.randomUUID();
         this.settings = settings;
         clock = RoomClock.waiting(settings.minutes());
     }
@@ -67,9 +87,10 @@ final class ComputerGame {
         PositionDto undoFrame = null;
         Color active = game.activeColor();
         if (clock != null && clock.due(active, now)) {
+            long deadline = clock.startedAt() + (active == Color.WHITE ? clock.white() : clock.black());
             clock = clock.settle(active, now, true);
             game.timeout();
-            activity = activity.played(now);
+            activity = activity.played(deadline);
             revision++;
         }
         // A delayed engine reply, retry or second tab receives the current board.

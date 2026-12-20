@@ -224,13 +224,50 @@ class ChessRoomTests {
         }
     }
 
+    @org.springframework.beans.factory.annotation.Autowired AccountService accounts;
+    @org.springframework.beans.factory.annotation.Autowired GameHistory history;
+
+    @Test
+    void signedInSeatsResumeOnAnotherDeviceAndScoreForBothPlayers() throws Exception {
+        var a = accounts.google("white-player", "white@example.org");
+        var b = accounts.google("black-player", "black@example.org");
+        var first = tokens.resolve(a.pair().accessToken(), null);
+        var other = tokens.resolve(b.pair().accessToken(), null);
+        UUID id = UUID.randomUUID();
+        try (var white = new RoomSocket(a); var black = new RoomSocket(b)) {
+            white.enter("create", id, UUID.randomUUID());
+            white.receive("state");
+            black.enter("join", id, UUID.randomUUID());
+            black.receive("state");
+            white.receive("state");
+            white.move(0, "e2", "e4");
+            white.receive("state");
+            black.receive("state");
+            try (var another = new RoomSocket(accounts.google("white-player", "white@example.org"))) {
+                another.enter("join", id, UUID.randomUUID());
+                assertEquals("WHITE", another.receive("state").path("color").asString());
+                another.send(Map.of("type", "resign", "revision", 1));
+                assertEquals("RESIGNED", another.receive("state").at("/game/status").asString());
+            }
+        }
+        assertEquals(1, history.stats(first.username(), other, true).wins());
+        assertEquals(1, history.stats(other.username(), first, true).losses());
+        assertEquals(1, history.stats(other.username(), other, false).winningStreak());
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired LoginTokens tokens;
+
     private final class RoomSocket implements WebSocket.Listener, AutoCloseable {
         private final LinkedBlockingQueue<String> messages = new LinkedBlockingQueue<>();
         private final StringBuilder fragments = new StringBuilder();
         private final WebSocket socket;
 
-        private RoomSocket() throws Exception {
-            socket = http.newWebSocketBuilder()
+        private RoomSocket() throws Exception { this(null); }
+
+        private RoomSocket(LoginTokens.Login login) throws Exception {
+            var builder = http.newWebSocketBuilder();
+            if (login != null) builder.header("Authorization", "Bearer " + login.pair().accessToken());
+            socket = builder
                     .buildAsync(URI.create("ws://localhost:" + port + "/ws/chess"), this)
                     .get(5, TimeUnit.SECONDS);
         }

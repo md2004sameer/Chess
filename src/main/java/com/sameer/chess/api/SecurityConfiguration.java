@@ -47,11 +47,11 @@ class SecurityConfiguration {
                                 auth.getPrincipal() instanceof OidcUser user && Boolean.TRUE.equals(user.getEmailVerified())) {
                             try {
                                 AccountController.bind(request, response, accounts.google(user.getSubject(), user.getEmail()));
-                                response.sendRedirect("/");
+                                response.sendRedirect(request.getContextPath() + "/");
                                 return;
                             } catch (AccountProblem ignored) { }
                         }
-                        response.sendRedirect("/#google-error");
+                        response.sendRedirect(request.getContextPath() + "/#google-error");
                     })
                     .failureUrl("/#google-error"));
         }
@@ -80,6 +80,7 @@ class SecurityConfiguration {
                         .requestMatchers(HttpMethod.POST, "/api/auth/register", "/api/auth/login", "/api/auth/logout").permitAll()
                         .requestMatchers("/api/v1/auth/logout", "/api/v1/users/me", "/api/v1/users/me/**").authenticated()
                         .requestMatchers(HttpMethod.POST, "/api/v1/auth/*").permitAll()
+                        .requestMatchers("/api/v1/games/**", "/api/v1/users/*/head-to-head").authenticated()
                         .requestMatchers(HttpMethod.GET, "/api/v1/users", "/api/v1/users/**").permitAll()
                         .requestMatchers("/api/v1/users/**").authenticated()
                         .requestMatchers("/api/**").denyAll()

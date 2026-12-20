@@ -29,14 +29,20 @@ import com.sameer.chess.model.Piece;
 import com.sameer.chess.model.PieceType;
 import com.sameer.chess.model.Position;
 
-/** Owns in-memory games and translates engine values into stable API DTOs. */
+/** Caches private games and translates engine values into stable API DTOs. */
 @Service
 public final class GameService {
     private final ConcurrentMap<UUID, GameSession> games = new ConcurrentHashMap<>();
 
     private final GameOwner owner;
 
-    GameService(GameOwner owner) {
+    private final GameArchive archive;
+
+    GameService(GameOwner owner) { this(owner, null); }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    GameService(GameOwner owner, GameArchive archive) {
+        this.archive = archive;
         this.owner = owner;
     }
 
@@ -47,6 +53,7 @@ public final class GameService {
             gameId = UUID.randomUUID();
         } while (games.putIfAbsent(gameId, session) != null);
         synchronized (session) {
+            persist(gameId, session, -1);
             return toGameDto(gameId, session.game, session.activity);
         }
     }
@@ -54,14 +61,22 @@ public final class GameService {
     // Looking at the home page should not extend a board's lifetime.
     RecentGame recent() {
         String account = owner.current();
-        var latest = games.entrySet().stream()
+        if (GameArchive.account(account) != null) {
+            UUID id = archive.recent(account, "LOCAL");
+            return id == null ? null : summary(id, findSession(id));
+        }
+        return games.entrySet().stream()
                 .filter(entry -> entry.getValue().owner.equals(account))
-                .max(java.util.Comparator.comparingLong(entry -> entry.getValue().lastUsed));
-        if (latest.isEmpty()) return null;
-        var session = latest.get().getValue();
+                .sorted(java.util.Comparator.<java.util.Map.Entry<UUID, GameSession>>comparingLong(
+                        entry -> entry.getValue().lastUsed).reversed())
+                .map(entry -> summary(entry.getKey(), entry.getValue()))
+                .filter(java.util.Objects::nonNull).findFirst().orElse(null);
+    }
+
+    private RecentGame summary(UUID id, GameSession session) {
         synchronized (session) {
             Game game = session.game;
-            return game.isOver() ? null : new RecentGame(latest.get().getKey(), game.getHistory().size(),
+            return game.isOver() ? null : new RecentGame(id, game.getHistory().size(),
                     game.activeColor().name(), null, toBoard(game.board()), session.activity);
         }
     }
@@ -91,31 +106,38 @@ public final class GameService {
         }
     }
 
-    public GameDto playMove(UUID gameId, MoveRequest request) {
+    public GameDto playMove(UUID id, MoveRequest request) { return playMove(id, request, null); }
+    public GameDto claimDraw(UUID id) { return claimDraw(id, null); }
+    public GameDto resign(UUID id) { return resign(id, null); }
+
+    GameDto playMove(UUID id, MoveRequest request, Long revision) {
         Move move = toMove(request);
-        GameSession session = findSession(gameId);
+        return mutate(id, revision, game -> playMove(game, move));
+    }
+
+    GameDto claimDraw(UUID id, Long revision) { return mutate(id, revision, GameService::claimDraw); }
+    GameDto resign(UUID id, Long revision) { return mutate(id, revision, GameService::resign); }
+
+    private GameDto mutate(UUID id, Long expected, java.util.function.Consumer<Game> action) {
+        GameSession session = findSession(id);
         synchronized (session) {
-            playMove(session.game, move);
+            long previous = session.game.getHistory().size();
+            if (expected != null && expected != previous) throw new StalePosition();
+            action.accept(session.game);
             session.activity = session.activity.played(System.currentTimeMillis());
-            return toGameDto(gameId, session.game, session.activity);
+            persist(id, session, previous);
+            return toGameDto(id, session.game, session.activity);
         }
     }
 
-    public GameDto claimDraw(UUID gameId) {
-        GameSession session = findSession(gameId);
-        synchronized (session) {
-            claimDraw(session.game);
-            session.activity = session.activity.played(System.currentTimeMillis());
-            return toGameDto(gameId, session.game, session.activity);
-        }
-    }
-
-    public GameDto resign(UUID gameId) {
-        GameSession session = findSession(gameId);
-        synchronized (session) {
-            resign(session.game);
-            session.activity = session.activity.played(System.currentTimeMillis());
-            return toGameDto(gameId, session.game, session.activity);
+    private void persist(UUID id, GameSession session, long previous) {
+        if (archive == null) return;
+        try {
+            archive.save(session.owner, SavedGame.capture(id, "LOCAL", session.game, session.activity,
+                    previous + 1, null, "White", "Black", null, null, null), previous);
+        } catch (RuntimeException error) {
+            games.remove(id, session);
+            throw error;
         }
     }
 
@@ -189,7 +211,13 @@ public final class GameService {
         if (gameId == null) {
             throw new InvalidRequestException("A game UUID is required.");
         }
-        GameSession session = games.computeIfPresent(gameId, (id, existing) -> {
+        GameSession session = games.compute(gameId, (id, existing) -> {
+            if (existing == null) {
+                if (archive == null) throw new GameNotFoundException(id);
+                var restored = archive.restore(owner, id, "LOCAL");
+                existing = new GameSession(restored.game().restore(), restored.owner());
+                existing.activity = restored.game().activity();
+            }
             if (!owner.owns(existing.owner)) throw new GameNotFoundException(gameId);
             existing.lastUsed = System.nanoTime();
             return existing;

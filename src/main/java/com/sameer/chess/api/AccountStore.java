@@ -26,7 +26,12 @@ final class AccountStore {
     private final PostgresRooms postgres;
     private final HikariDataSource local;
 
-    AccountStore(Optional<PostgresRooms> database, @Value("${app.rooms.directory}") String rooms)
+    AccountStore(Optional<PostgresRooms> database, String rooms) throws IOException, SQLException {
+        this(database, rooms, PoolSettings.defaults());
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    AccountStore(Optional<PostgresRooms> database, @Value("${app.rooms.directory}") String rooms, PoolSettings settings)
             throws IOException, SQLException {
         postgres = database.orElse(null);
         if (postgres != null) {
@@ -40,7 +45,7 @@ final class AccountStore {
         Files.createDirectories(dir);
         var config = new HikariConfig();
         config.setJdbcUrl("jdbc:h2:file:" + dir.resolve("players") + ";MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE");
-        config.setMaximumPoolSize(4);
+        settings.apply(config);
         local = new HikariDataSource(config);
         try (var c = local.getConnection(); var st = c.createStatement()) {
             for (String script : List.of("002_accounts.sql", "003_identity.sql")) {
@@ -54,21 +59,32 @@ final class AccountStore {
                 }
             }
             st.execute("CREATE TABLE IF NOT EXISTS chess_file_imports (username varchar(24) PRIMARY KEY)");
-            // A marker prevents deleted accounts from reappearing on the next restart.
-            try (var files = Files.newDirectoryStream(dir, "player-*.hash")) {
-                for (Path file : files) {
-                    String name = normalize(file.getFileName().toString().replaceFirst("^player-", "").replaceFirst("[.]hash$", ""));
-                    if (name == null) continue;
-                    tx(db -> {
-                        if (one(db, "SELECT username FROM chess_file_imports WHERE username=?", r -> r.getString(1), name) == null) {
-                            update(db, "INSERT INTO chess_accounts(username, account_id, password_hash, private_profile) VALUES (?,?,?,true)",
-                                    name, name, Files.readString(file));
-                            update(db, "INSERT INTO chess_file_imports VALUES (?)", name);
-                        }
-                        return null;
-                    });
-                }
+        }
+        // H2 bootstraps the legacy account schema above. Later migrations are shared.
+        Migrations.apply(local, "3");
+
+        // A marker prevents deleted accounts from reappearing on the next restart.
+        try (var files = Files.newDirectoryStream(dir, "player-*.hash")) {
+            for (Path file : files) {
+                String name = normalize(file.getFileName().toString().replaceFirst("^player-", "").replaceFirst("[.]hash$", ""));
+                if (name == null) continue;
+                tx(db -> {
+                    if (one(db, "SELECT username FROM chess_file_imports WHERE username=?", r -> r.getString(1), name) == null) {
+                        update(db, "INSERT INTO chess_accounts(username, account_id, password_hash, private_profile) VALUES (?,?,?,true)",
+                                name, name, Files.readString(file));
+                        update(db, "INSERT INTO chess_file_imports VALUES (?)", name);
+                    }
+                    return null;
+                });
             }
+        }
+    }
+
+    boolean ready() {
+        try (var c = postgres == null ? local.getConnection() : postgres.connection()) {
+            return c.isValid(2);
+        } catch (SQLException e) {
+            return false;
         }
     }
 

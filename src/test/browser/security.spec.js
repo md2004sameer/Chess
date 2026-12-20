@@ -56,6 +56,25 @@ test("optional account, private board, cross-device resume and sign out", async 
   await page.locator("#home-link").click();
   await expect(page.locator("#account")).toHaveText(user);
   await page.locator("#account").click();
+  await page.locator("#my-history").click();
+  await page.locator("#active").click();
+  await expect(page.locator("#results article")).toHaveCount(2);
+  await page.locator("#file").setInputFiles({
+    name: "sample.pgn", mimeType: "application/x-chess-pgn",
+    buffer: Buffer.from('1. e4 e5 2. Nf3 Nc6 3. Bc4 *')
+  });
+  await expect(page.locator("#replay")).toBeVisible();
+  await page.locator("#forward").click();
+  await expect(page.locator("#ply")).toContainText("1 / 5 · e4");
+  await expect(page.locator("#frame .piece")).toHaveCount(32);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();
+  await page.locator("#close").click();
+  await page.locator("#active").click();
+  await page.locator("#results article").filter({hasText:"Local"}).getByText("Resume").click();
+  await expect(page.locator(".move-cell").last()).toHaveText("e4");
+  await page.locator("#home-link").click();
+  await expect(page.locator("#account")).toHaveText(user);
+  await page.locator("#account").click();
   await page.locator("#sign-out").click();
   await expect(page.locator("#account")).toHaveText("Sign in");
   await expect(page.locator("#resume-local")).toBeHidden();

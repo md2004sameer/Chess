@@ -121,9 +121,11 @@ public final class ChessRoomHandler extends TextWebSocketHandler {
             return;
         }
         String seatHash = hashSeat(command.token());
+        String account = client.session.getPrincipal() instanceof org.springframework.security.core.Authentication auth
+                && auth.getPrincipal() instanceof LoginTokens.Player player ? player.id() : null;
         Room room;
         try {
-            room = openRoom(command.roomId(), create, seatHash, preferences);
+            room = openRoom(command.roomId(), create, seatHash, preferences, account);
         } catch (IOException | RuntimeException exception) {
             storageFailure(client, command.roomId(), exception);
             return;
@@ -140,9 +142,15 @@ public final class ChessRoomHandler extends TextWebSocketHandler {
                 color = Color.WHITE;
             } else if (seatHash.equals(next.blackSeatHash())) {
                 color = Color.BLACK;
+            } else if (account != null && account.equals(next.whiteAccount())) {
+                color = Color.WHITE;
+            } else if (account != null && account.equals(next.blackAccount())) {
+                color = Color.BLACK;
             } else if (join && (!next.hasSeat(Color.WHITE) || !next.hasSeat(Color.BLACK))) {
                 color = next.hasSeat(Color.WHITE) ? Color.BLACK : Color.WHITE;
-                next = next.reserve(color, seatHash);
+                next = next.reserve(color, seatHash).accounts(
+                        color == Color.WHITE ? account : next.whiteAccount(),
+                        color == Color.BLACK ? account : next.blackAccount());
             } else {
                 if (command.type().equals("resume")) {
                     client.send(problem("INVALID_REJOIN", "This private rejoin link does not match a player seat."));
@@ -170,47 +178,64 @@ public final class ChessRoomHandler extends TextWebSocketHandler {
         }
     }
 
-    private Room openRoom(UUID id, boolean create, String seatHash, Preferences preferences) throws IOException {
-        // Serialize lookup with eviction so a seat never joins a detached room.
-        synchronized (rooms) {
-            Room room = rooms.get(id);
-            if (room != null) {
-                room.lastUse = Instant.now();
-                return room;
-            }
-            Snapshot snapshot = store.load(id);
-            if (snapshot == null) {
-                if (!create) return null;
-                Color side = preferences.hostColor();
-                String name = preferences.name() == null ? "" : preferences.name().strip();
-                snapshot = new Snapshot(side == Color.WHITE ? seatHash : null, side == Color.BLACK ? seatHash : null,
-                        List.of(), false, null, null, null, RoomClock.waiting(preferences.minutes()))
-                        .withName(side, name.isBlank() ? null : name);
-                store.save(id, snapshot);
-            }
-            room = new Room(id, snapshot);
-            rooms.put(id, room);
-            return room;
+    private Room openRoom(UUID id, boolean create, String seatHash, Preferences preferences, String account) throws IOException {
+        // Serialize a load with eviction for this ID only.
+        try {
+            return rooms.compute(id, (key, room) -> {
+                if (room != null) {
+                    room.lastUse = Instant.now();
+                    return room;
+                }
+                try {
+                    Snapshot snapshot = store.load(key);
+                    if (snapshot == null) {
+                        if (!create) return null;
+                        Color side = preferences.hostColor();
+                        String name = preferences.name() == null ? "" : preferences.name().strip();
+                        snapshot = new Snapshot(side == Color.WHITE ? seatHash : null, side == Color.BLACK ? seatHash : null,
+                                List.of(), false, null, null, null, RoomClock.waiting(preferences.minutes()))
+                                .withName(side, name.isBlank() ? null : name)
+                                .accounts(side == Color.WHITE ? account : null, side == Color.BLACK ? account : null);
+                        store.save(key, snapshot);
+                    }
+                    return new Room(key, snapshot);
+                } catch (IOException e) {
+                    throw new java.io.UncheckedIOException(e);
+                }
+            });
+        } catch (java.io.UncheckedIOException e) {
+            throw e.getCause();
         }
     }
 
     @Scheduled(fixedDelay = 600000)
     void evictIdleRooms() {
         Instant cutoff = Instant.now().minus(Duration.ofMinutes(30));
-        synchronized (rooms) {
-            rooms.values().removeIf(room -> {
-                if (!room.lastUse.isBefore(cutoff)) return false;
+        rooms.forEach((id, candidate) -> {
+            if (!candidate.lastUse.isBefore(cutoff)) return;
+            rooms.computeIfPresent(id, (key, room) -> {
                 synchronized (room) {
-                    return room.lastUse.isBefore(cutoff) && room.connections.values().stream().allMatch(Set::isEmpty);
+                    return room.lastUse.isBefore(cutoff) && room.connections.values().stream().allMatch(Set::isEmpty)
+                            ? null : room;
                 }
             });
-        }
+        });
     }
 
     @Scheduled(initialDelay = 60000, fixedDelay = 86400000)
     void expireSnapshots() throws IOException {
-        synchronized (rooms) {
-            store.expire(Instant.now().minus(Duration.ofDays(30)), rooms.keySet());
+        store.expire(Instant.now().minus(Duration.ofDays(30)), Set.copyOf(rooms.keySet()));
+    }
+
+    void settle(UUID id) {
+        try {
+            Room room = openRoom(id, false, null, null, null);
+            if (room == null) return;
+            synchronized (room) {
+                expireClock(room, System.currentTimeMillis());
+            }
+        } catch (IOException e) {
+            throw AccountProblem.unavailable();
         }
     }
 
@@ -231,7 +256,8 @@ public final class ChessRoomHandler extends TextWebSocketHandler {
         RoomClock clock = room.saved.clock();
         if (clock == null || !clock.due(room.game.activeColor(), now)) return false;
         if (now < room.retryAfter) return true;
-        Snapshot ended = room.saved.withClock(clock.settle(room.game.activeColor(), now, true));
+        long deadline = clock.startedAt() + (room.game.activeColor() == Color.WHITE ? clock.white() : clock.black());
+        Snapshot ended = room.saved.withClock(clock.settle(room.game.activeColor(), now, true)).timedOut(deadline);
         try {
             store.save(room.id, ended);
         } catch (IOException | JacksonException ex) {
@@ -296,7 +322,7 @@ public final class ChessRoomHandler extends TextWebSocketHandler {
                     command.type().equals("draw"), resigning ? color : null,
                     clock == null ? null : clock.settle(active, now, room.game.isOver()));
             try {
-                store.save(room.id, updated);
+                store.save(room.id, updated, room.game);
                 room.saved = updated;
             } catch (IOException | JacksonException exception) {
                 room.game = restoreGame(room.saved);
@@ -364,7 +390,8 @@ public final class ChessRoomHandler extends TextWebSocketHandler {
         UUID black = UUID.randomUUID();
         Snapshot next = new Snapshot(hashSeat(white), hashSeat(black), List.of(), false, null,
                 room.saved.blackName(), room.saved.whiteName(),
-                room.saved.clock() == null ? null : RoomClock.waiting(room.saved.clock().minutes()));
+                room.saved.clock() == null ? null : RoomClock.waiting(room.saved.clock().minutes()))
+                .accounts(room.saved.blackAccount(), room.saved.whiteAccount());
         try {
             store.save(id, next);
         } catch (IOException | JacksonException exception) {
@@ -436,7 +463,7 @@ public final class ChessRoomHandler extends TextWebSocketHandler {
         }
     }
 
-    private static Game restoreGame(Snapshot snapshot) {
+    static Game restoreGame(Snapshot snapshot) {
         Game game = Game.newGame();
         for (MoveDto move : snapshot.history()) {
             GameService.playMove(game, GameService.toMove(new MoveRequest(move.from(), move.to(), move.promotion())));

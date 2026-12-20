@@ -22,7 +22,13 @@ public final class ComputerGameController {
     private final GameOwner owner;
     private final ConcurrentHashMap<UUID, Board> games = new ConcurrentHashMap<>();
 
-    ComputerGameController(GameOwner owner) {
+    private final GameArchive archive;
+
+    ComputerGameController(GameOwner owner) { this(owner, null); }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    ComputerGameController(GameOwner owner, GameArchive archive) {
+        this.archive = archive;
         this.owner = owner;
     }
 
@@ -30,28 +36,57 @@ public final class ComputerGameController {
     @ResponseStatus(HttpStatus.CREATED)
     public ComputerGame.Snapshot create(@RequestBody ComputerGame.Settings settings) {
         var game = new ComputerGame(settings);
-        games.put(game.id(), new Board(owner.current(), game));
+        String key = owner.current();
+        if (archive != null) archive.save(key, game.save(owner.username()), -1);
+        games.put(game.id(), new Board(key, game));
         return game.update(null);
     }
 
     @GetMapping("/recent")
     RecentGame recent() {
         String account = owner.current();
+        if (GameArchive.account(account) != null) {
+            while (true) {
+                UUID id = archive.recent(account, "COMPUTER");
+                if (id == null) return null;
+                update(id, null);
+                var summary = find(id).summary();
+                if (summary != null) return summary;
+            }
+        }
         return games.values().stream()
                 .filter(board -> board.owner().equals(account))
                 .map(Board::game)
-                .max(java.util.Comparator.comparingLong(ComputerGame::lastUsed))
-                .map(ComputerGame::summary).orElse(null);
+                .sorted(java.util.Comparator.comparingLong(ComputerGame::lastUsed).reversed())
+                .map(ComputerGame::summary).filter(java.util.Objects::nonNull).findFirst().orElse(null);
     }
 
     @GetMapping("/{id}")
     public ComputerGame.Snapshot read(@PathVariable("id") UUID id) {
-        return find(id).update(null);
+        return update(id, null);
     }
 
     @PostMapping("/{id}")
     public ComputerGame.Snapshot play(@PathVariable("id") UUID id, @RequestBody ComputerGame.Action action) {
-        return find(id).update(action);
+        return update(id, action);
+    }
+
+    private ComputerGame.Snapshot update(UUID id, ComputerGame.Action action) {
+        ComputerGame game = find(id);
+        synchronized (game) {
+            long previous = game.revision();
+            var result = game.update(action);
+            Board board = games.get(id);
+            if (board != null && previous != game.revision() && archive != null) {
+                try {
+                    archive.save(board.owner(), game.save(owner.username()), previous);
+                } catch (RuntimeException error) {
+                    games.remove(id, board);
+                    throw error;
+                }
+            }
+            return result;
+        }
     }
 
     @GetMapping("/{id}/positions/{ply}")
@@ -60,9 +95,33 @@ public final class ComputerGameController {
     }
 
     private ComputerGame find(UUID id) {
-        var board = games.get(id);
+        var board = games.computeIfAbsent(id, key -> {
+            if (archive == null) throw new GameNotFoundException(id);
+            var restored = archive.restore(owner, id, "COMPUTER");
+            return new Board(restored.owner(), new ComputerGame(restored.game()));
+        });
         if (board == null || !owner.owns(board.owner())) throw new GameNotFoundException(id);
         return board.game();
+    }
+
+    void settle(String account, UUID id) {
+        var board = games.computeIfAbsent(id, key -> new Board("account:" + account,
+                new ComputerGame(archive.load(account, id, "COMPUTER"))));
+        ComputerGame game = board.game();
+        synchronized (game) {
+            long previous = game.revision();
+            var result = game.update(null);
+            if (game.revision() != previous) {
+                var saved = archive.load(account, id, "COMPUTER");
+                String player = saved.color() == com.sameer.chess.model.Color.WHITE ? saved.white() : saved.black();
+                try {
+                    archive.save(board.owner(), game.save(player), previous);
+                } catch (RuntimeException error) {
+                    games.remove(id, board);
+                    throw error;
+                }
+            }
+        }
     }
 
     @Scheduled(fixedDelay = 600000)

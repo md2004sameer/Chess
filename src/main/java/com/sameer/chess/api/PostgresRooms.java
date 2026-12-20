@@ -17,19 +17,27 @@ import org.springframework.stereotype.Component;
 final class PostgresRooms implements AutoCloseable {
     private final HikariDataSource pool;
 
+    PostgresRooms(String url, String user, String password) throws SQLException {
+        this(url, user, password, PoolSettings.defaults());
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
     PostgresRooms(@Value("${chess.jdbc.url}") String url, @Value("${chess.jdbc.user}") String user,
-                  @Value("${chess.jdbc.password}") String password) throws SQLException {
+                  @Value("${chess.jdbc.password}") String password, PoolSettings settings) throws SQLException {
         var config = new HikariConfig();
         config.setJdbcUrl(url);
         config.setUsername(user);
         config.setPassword(password);
-        config.setMaximumPoolSize(4);
-        config.setMinimumIdle(0);
-        config.setIdleTimeout(60000);
-        config.setConnectionTimeout(8000);
+        settings.apply(config);
         config.addDataSourceProperty("socketTimeout", "8");
         pool = new HikariDataSource(config);
-        // Fail startup if the migration or connection is missing.
+        // Existing manually provisioned schemas safely replay idempotent 001–003.
+        try {
+            Migrations.apply(pool, "0");
+        } catch (RuntimeException e) {
+            pool.close();
+            throw e;
+        }
         try (var connection = pool.getConnection(); var check = connection.createStatement()) {
             check.execute("SELECT id, snapshot, updated_at FROM chess_rooms LIMIT 0");
         } catch (SQLException ex) {
@@ -55,7 +63,15 @@ final class PostgresRooms implements AutoCloseable {
     }
 
     void write(UUID id, String payload) throws IOException {
-        try (var connection = pool.getConnection(); var statement = connection.prepareStatement("""
+        try (var connection = pool.getConnection()) {
+            write(connection, id, payload);
+        } catch (SQLException ex) {
+            throw new IOException("Room write failed", ex);
+        }
+    }
+
+    void write(java.sql.Connection connection, UUID id, String payload) throws SQLException, IOException {
+        try (var statement = connection.prepareStatement("""
                 INSERT INTO chess_rooms (id, snapshot) VALUES (?, ?::jsonb)
                 ON CONFLICT (id) DO UPDATE SET snapshot = EXCLUDED.snapshot, updated_at = now()
                 WHERE (chess_rooms.snapshot->>'whiteSeatHash' IS NULL
@@ -66,8 +82,6 @@ final class PostgresRooms implements AutoCloseable {
             statement.setObject(1, id);
             statement.setString(2, payload);
             if (statement.executeUpdate() != 1) throw new IOException("Room ownership changed");
-        } catch (SQLException ex) {
-            throw new IOException("Room write failed", ex);
         }
     }
 

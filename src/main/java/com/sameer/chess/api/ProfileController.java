@@ -6,6 +6,7 @@ import static org.springframework.http.HttpStatus.*;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.sameer.chess.api.LoginTokens.Player;
 import com.sameer.chess.api.error.InvalidRequestException;
+import jakarta.servlet.ServletContext;
 import java.net.URI;
 import java.sql.Connection;
 import java.sql.ResultSet;
@@ -24,11 +25,13 @@ final class ProfileController {
     private final AccountStore store;
     private final AccountService accounts;
     private final AvatarStorage avatars;
+    private final String contextPath;
 
-    ProfileController(AccountStore store, AccountService accounts, AvatarStorage avatars) {
+    ProfileController(AccountStore store, AccountService accounts, AvatarStorage avatars, ServletContext servlet) {
         this.store = store;
         this.accounts = accounts;
         this.avatars = avatars;
+        this.contextPath = servlet.getContextPath();
     }
 
     record Details(String displayName, String bio, String location, List<String> links, boolean privateProfile) {}
@@ -56,7 +59,7 @@ final class ProfileController {
         String links = row.getString("links");
         String display = row.getString("display_name");
         return new Profile(name, display == null ? name : display, row.getString("bio"),
-                key == null ? null : "/api/v1/users/" + name + "/avatar?v=" + key,
+                key == null ? null : contextPath + "/api/v1/users/" + name + "/avatar?v=" + key,
                 row.getString("location"), links.isEmpty() ? List.of() : Arrays.asList(links.split("\n")),
                 row.getBoolean("private_profile"), row.getTimestamp("created_at").toInstant(),
                 row.getTimestamp("updated_at").toInstant(), row.getLong("followers_count"),

@@ -58,7 +58,8 @@ final class TrafficLimits extends OncePerRequestFilter {
             case "DELETE" -> path.equals("/api/v1/users/me");
             default -> false;
         };
-        boolean create = (path.equals("/api/games") || path.equals("/api/computer")) && request.getMethod().equals("POST");
+        boolean create = (path.equals("/api/games") || path.equals("/api/computer")
+                || path.equals("/api/v1/games/import") || path.equals("/api/v1/games/pgn")) && request.getMethod().equals("POST");
         if ((path.startsWith("/api/") || path.equals("/ws/chess")) && !allow(request.getRemoteAddr(), create, credentials)) {
             response.setStatus(429);
             response.setHeader("Retry-After", "60");

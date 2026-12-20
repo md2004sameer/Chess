@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#202321">
+  <meta name="robots" content="noindex">
+  <meta name="referrer" content="no-referrer">
+  <link rel="icon" href="knight.svg">
+  <title>Game history | Square One</title>
+  <script src="theme-init.js"></script>
+  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="profile.css">
+  <link rel="stylesheet" href="history.css">
+  <script type="module" src="history.js"></script>
+</head>
+<body>
+  <header class="site-header">
+    <a href="./" class="brand" aria-label="Square One home"><img src="knight.svg" width="32" height="32" alt=""><span>square<span class="brand-accent">one</span></span></a>
+    <a class="header-action" href="profile.html">Players</a>
+    <a class="header-action" id="account" href="profile.html?me">My profile</a>
+    <button id="theme" aria-label="Dark mode" type="button">
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <path class="moon" d="M9 4a8 8 0 1 0 11 11A8 8 0 0 1 9 4Z"/>
+        <g class="sun"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></g>
+      </svg>
+    </button>
+  </header>
+  <main>
+    <div class="identity-row">
+      <h1>Game history</h1>
+      <button class="button button-secondary" id="import">Import PGN</button>
+      <input type="file" id="file" accept=".pgn,text/plain,application/x-chess-pgn" hidden>
+    </div>
+    <section id="statistics" aria-label="Your statistics">
+      <div class="metrics"></div>
+      <p id="summary"></p>
+      <p id="openings"></p>
+    </section>
+    <p id="notice" role="status"></p>
+    <section id="replay" hidden aria-label="Replay">
+      <div class="identity-row"><h2 id="match"></h2><button id="close" class="text-button">Close replay</button></div>
+      <div id="frame" role="img"></div>
+      <nav aria-label="Replay controls">
+        <button id="back" class="button button-secondary">← Back</button>
+        <strong id="ply" aria-live="polite"></strong>
+        <button id="forward" class="button button-secondary">Next →</button>
+      </nav>
+      <input type="range" id="scrub" min="0" value="0" aria-label="Move number">
+      <p id="notation"></p>
+    </section>
+    <div class="views">
+      <button id="completed" aria-pressed="true">Completed</button>
+      <button id="active" aria-pressed="false">In progress</button>
+    </div>
+    <form id="filters">
+      <label>Mode<select name="mode">
+        <option value="">All games</option><option value="ONLINE">Online</option>
+        <option value="COMPUTER">Computer</option><option value="LOCAL">Local</option>
+        <option id="imported" value="IMPORT">PGN import</option>
+      </select></label>
+      <label>Result<select name="result">
+        <option value="">Any result</option><option>Win</option><option>Loss</option><option>Draw</option>
+        <option value="WHITE_WIN">White won</option><option value="BLACK_WIN">Black won</option>
+      </select></label>
+      <label>Opponent<input type="search" name="opponent" placeholder="Name" maxlength="80"></label>
+      <label>From<input type="date" name="from"></label>
+      <label>Through<input type="date" name="to"></label>
+      <button type="submit" class="button button-secondary">Apply filters</button>
+    </form>
+    <section id="results" aria-label="Saved games"></section>
+    <nav id="paging" aria-label="Game pages" hidden>
+      <button class="text-button" id="previous">← Previous</button>
+      <span id="page"></span>
+      <button class="text-button" id="next">Next →</button>
+    </nav>
+  </main>
+</body>
+</html>

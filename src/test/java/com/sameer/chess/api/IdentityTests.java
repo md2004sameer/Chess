@@ -9,6 +9,7 @@ import java.nio.file.Path;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -17,6 +18,8 @@ import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.MediaType;
 import org.springframework.mock.web.MockMultipartFile;
+import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.security.crypto.password.Pbkdf2PasswordEncoder;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
@@ -31,6 +34,8 @@ class IdentityTests {
     @Autowired MockMvc mvc;
     @Autowired JsonMapper json;
     @Autowired AccountStore store;
+    @Autowired AccountService accounts;
+    @Autowired PasswordEncoder bcrypt;
     private static final String AUTH = "/api/v1/auth/";
     private static final String USERS = "/api/v1/users";
     private static final String ME = USERS + "/me";
@@ -80,6 +85,52 @@ class IdentityTests {
     }
 
     private String bearer(JsonNode tokens) { return "Bearer " + tokens.get("accessToken").asString(); }
+
+    @Test void legacyFileImportsOnceAndUpgradesOnLogin(@TempDir Path rooms) throws Exception {
+        var legacy = new Pbkdf2PasswordEncoder("", 16, 600_000,
+                Pbkdf2PasswordEncoder.SecretKeyFactoryAlgorithm.PBKDF2WithHmacSHA256);
+        var files = Files.createDirectories(rooms.resolve("accounts"));
+        Files.writeString(files.resolve("player-returning.hash"), legacy.encode(PASSWORD));
+        var local = new AccountStore(Optional.empty(), rooms.toString());
+        try {
+            var tokens = new LoginTokens(local, "");
+            var mail = new AccountMail(Optional.empty(), "http://localhost", "test@example.org", rooms.toString());
+            var service = new AccountService(local, tokens, mail, bcrypt);
+            var login = service.login("Returning", PASSWORD);
+            var player = tokens.resolve(login.pair().accessToken(), null);
+            assertEquals("returning", player.username());
+            String hash = local.tx(db -> AccountStore.one(db,
+                    "SELECT password_hash FROM chess_accounts WHERE username=? AND private_profile",
+                    row -> row.getString(1), player.username()));
+            assertTrue(bcrypt.matches(PASSWORD, hash));
+            service.delete(player, PASSWORD);
+        } finally {
+            local.close();
+        }
+        var restarted = new AccountStore(Optional.empty(), rooms.toString());
+        try {
+            long count = restarted.tx(db -> AccountStore.one(db, "SELECT count(*) FROM chess_accounts", r -> r.getLong(1)));
+            assertEquals(0, count);
+        } finally {
+            restarted.close();
+        }
+    }
+
+    @Test void googleUsesStableSubjectAndDoesNotLinkByEmail() throws Exception {
+        address = "192.0.2.58";
+        signup("existing");
+        var conflict = assertThrows(AccountProblem.class,
+                () -> accounts.google("new-subject", "existing@example.org"));
+        assertEquals("ACCOUNT_EXISTS", conflict.code());
+        var first = accounts.google("new-subject", "google@example.org");
+        var returning = accounts.google("new-subject", "renamed@example.org");
+        for (var login : List.of(first, returning)) {
+            mvc.perform(get(ME).header("Authorization", "Bearer " + login.pair().accessToken()))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.email").value("google@example.org"))
+                    .andExpect(jsonPath("$.emailVerified").value(true));
+        }
+    }
 
     @Test void rotationReplayAndLogoutRevokeTheRightFamily() throws Exception {
         address = "192.0.2.51";
