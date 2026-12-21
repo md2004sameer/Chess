@@ -245,7 +245,9 @@ class ChessRoomTests {
             black.receive("state");
             try (var another = new RoomSocket(accounts.google("white-player", "white@example.org"))) {
                 another.enter("join", id, UUID.randomUUID());
-                assertEquals("WHITE", another.receive("state").path("color").asString());
+                JsonNode resumed = another.receive("state");
+                assertEquals("WHITE", resumed.path("color").asString());
+                assertTrue(resumed.path("accountResume").asBoolean());
                 another.send(Map.of("type", "resign", "revision", 1));
                 assertEquals("RESIGNED", another.receive("state").at("/game/status").asString());
             }

@@ -59,19 +59,19 @@ public final class GameController {
 
     @PostMapping("/{gameId}/moves")
     public GameDto playMove(@PathVariable("gameId") UUID gameId, @RequestBody(required = false) MoveRequest request,
-            @RequestHeader(name="X-Game-Revision", required=false) Long revision) {
+            @RequestHeader(name="X-Game-Revision", defaultValue="0") long revision) {
         return gameService.playMove(gameId, request, revision);
     }
 
     @PostMapping("/{gameId}/draw")
     public GameDto claimDraw(@PathVariable("gameId") UUID gameId,
-            @RequestHeader(name="X-Game-Revision", required=false) Long revision) {
+            @RequestHeader(name="X-Game-Revision", defaultValue="0") long revision) {
         return gameService.claimDraw(gameId, revision);
     }
 
     @PostMapping("/{gameId}/resign")
     public GameDto resign(@PathVariable("gameId") UUID gameId,
-            @RequestHeader(name="X-Game-Revision", required=false) Long revision) {
+            @RequestHeader(name="X-Game-Revision", defaultValue="0") long revision) {
         return gameService.resign(gameId, revision);
     }
 

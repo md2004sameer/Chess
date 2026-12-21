@@ -121,6 +121,7 @@ public final class GameService {
     private GameDto mutate(UUID id, Long expected, java.util.function.Consumer<Game> action) {
         GameSession session = findSession(id);
         synchronized (session) {
+            if (games.get(id) != session) throw new StalePosition();
             long previous = session.game.getHistory().size();
             if (expected != null && expected != previous) throw new StalePosition();
             action.accept(session.game);
@@ -219,6 +220,7 @@ public final class GameService {
                 existing.activity = restored.game().activity();
             }
             if (!owner.owns(existing.owner)) throw new GameNotFoundException(gameId);
+            if (existing.owner.startsWith("guest:") && GameArchive.expired(existing.activity)) return null;
             existing.lastUsed = System.nanoTime();
             return existing;
         });
@@ -308,7 +310,7 @@ public final class GameService {
     private static final class GameSession {
         private final Game game;
         private final String owner;
-        private GameActivity activity = GameActivity.waiting();
+        private volatile GameActivity activity = GameActivity.waiting();
         private volatile long lastUsed = System.nanoTime();
 
         private GameSession(Game game, String owner) {

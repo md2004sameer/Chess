@@ -5,6 +5,10 @@ import com.sameer.chess.api.error.GameNotFoundException;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.util.UUID;
+import java.util.Set;
+import com.sameer.chess.model.Color;
+import com.sameer.chess.game.Game;
+import com.sameer.chess.api.dto.GameActivity;
 import org.springframework.stereotype.Service;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -18,8 +22,20 @@ final class GameArchive {
         this.json = json;
     }
 
+    private static final long GUEST_TTL = java.time.Duration.ofHours(24).toMillis();
+
+    static boolean expired(GameActivity activity) {
+        return activity.lastPlayedAt() + GUEST_TTL <= System.currentTimeMillis();
+    }
+
     static String account(String owner) {
         return owner.startsWith("account:") ? owner.substring(8) : null;
+    }
+
+    Set<UUID> activeRooms() {
+        return store.tx(db -> Set.copyOf(list(db,
+                "SELECT DISTINCT game_id FROM chess_games WHERE mode='ONLINE' AND outcome='ACTIVE'",
+                r -> r.getObject(1, UUID.class))));
     }
 
     UUID recent(String owner, String mode) {
@@ -71,7 +87,7 @@ final class GameArchive {
             if (account != null) {
                 write(db, account, null, saved, previous);
             } else {
-                long expires = System.currentTimeMillis() + java.time.Duration.ofHours(24).toMillis();
+                long expires = saved.activity().lastPlayedAt() + GUEST_TTL;
                 String payload = json.writeValueAsString(saved);
                 if (previous < 0) {
                     update(db, "INSERT INTO chess_guest_boards(game_id,owner_hash,mode,revision,expires,payload) VALUES (?,?,?,?,?,?)",
@@ -87,15 +103,15 @@ final class GameArchive {
         });
     }
 
-    void online(UUID id, RoomStore.Snapshot snapshot, com.sameer.chess.game.Game game, Work<Void> persist) {
+    void online(UUID id, RoomStore.Snapshot snapshot, Game game, Work<Void> persist) {
         store.tx(db -> {
             persist.run(db);
             String white = name(db, snapshot.whiteAccount(), snapshot.whiteName());
             String black = name(db, snapshot.blackAccount(), snapshot.blackName());
             var activity = snapshot.activity();
-            if (activity == null) activity = com.sameer.chess.api.dto.GameActivity.waiting();
-            for (var color : com.sameer.chess.model.Color.values()) {
-                boolean first = color == com.sameer.chess.model.Color.WHITE;
+            if (activity == null) activity = GameActivity.waiting();
+            for (var color : Color.values()) {
+                boolean first = color == Color.WHITE;
                 String player = first ? snapshot.whiteAccount() : snapshot.blackAccount();
                 if (player == null) continue;
                 var saved = SavedGame.capture(id, "ONLINE", game, activity, snapshot.revision(), color,
@@ -113,7 +129,7 @@ final class GameArchive {
     }
 
     // Private boards use optimistic updates. Online snapshots are serialized by the room.
-    void write(Connection db, String account, String opponentId, SavedGame saved, Long previous) throws SQLException {
+    private void write(Connection db, String account, String opponentId, SavedGame saved, Long previous) throws SQLException {
         String payload = json.writeValueAsString(saved);
         String opening = Openings.identify(saved.san());
         if (previous == null) {
@@ -122,7 +138,13 @@ final class GameArchive {
             if (opponentId != null && one(db, "SELECT 1 FROM chess_accounts WHERE account_id=?", r -> true, opponentId) == null) {
                 opponentId = null;
             }
-            update(db, "DELETE FROM chess_games WHERE account_id=? AND game_id=?", account, saved.id());
+            int updated = update(db, """
+                    UPDATE chess_games SET revision=?, played_at=?, duration_ms=?, outcome=?, opponent=?, opponent_id=?,
+                        opening=?, deadline=?, payload=?
+                    WHERE account_id=? AND game_id=? AND mode='ONLINE'
+                    """, saved.revision(), saved.activity().lastPlayedAt(), saved.duration(), saved.outcome(),
+                    saved.opponent(), opponentId, opening, saved.deadline(), payload, account, saved.id());
+            if (updated == 1) return;
         } else if (previous >= 0) {
             int count = update(db, """
                     UPDATE chess_games SET revision=?, played_at=?, duration_ms=?, outcome=?, opening=?, deadline=?, payload=?

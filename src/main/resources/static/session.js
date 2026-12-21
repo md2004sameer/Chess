@@ -1,14 +1,77 @@
+import { tab, clearPlayerData } from "./storage.js";
+import { publish, onSync, onReturn } from "./sync.js";
+
+const accountKey = "square-one.account";
+let generation = 0;
+let current = tab.getItem(accountKey);
+
+function remember(username) {
+  const previous = current;
+  current = username || null;
+  if (previous && previous !== current) clearPlayerData();
+  if (current) tab.setItem(accountKey, current);
+  else tab.removeItem(accountKey);
+}
+
+// Reload private views on a change of identity, including revocation on another device.
+export function watchSession(onChange) {
+  const refresh = force => {
+    const before = current;
+    session(true).then(data => {
+      if (force || before !== data.username) onChange(data.username);
+    }).catch(() => { if (force) onChange(null); });
+  };
+  onSync(event => {
+    if (event.kind !== "session") return;
+    pendingSession = null;
+    if (event.logout) {
+      clearPlayerData();
+      current = null;
+    }
+    refresh(true);
+  });
+  onReturn(() => refresh(false));
+}
+
+export function invalidateSession(logout = true) {
+  generation++;
+  pendingSession = null;
+  csrf = null;
+  if (logout) {
+    clearPlayerData();
+    current = null;
+  }
+  publish({ kind: "session", logout });
+}
+
+let csrf;
+export function sendOnLeave(url, data) {
+  if (!csrf) return;
+  return fetch(url, { method: "POST", keepalive: true, mode: "same-origin",
+    headers: { "Content-Type": "application/json", "X-CSRF-TOKEN": csrf },
+    body: JSON.stringify(data) }).catch(() => {});
+}
+
 // Always obtain a fresh masked token after sign-in, sign-out or session expiry.
 let pendingSession;
 
 export function session(refresh = false) {
   if (refresh || !pendingSession) {
+    const request = ++generation;
     pendingSession = fetch("api/auth/session", { cache: "no-store", signal: AbortSignal.timeout(10000) })
       .then(response => {
         if (!response.ok) throw new Error("Session unavailable");
         return response.json();
+      }).then(data => {
+        if (generation !== request) {
+          if (pendingSession) return pendingSession;
+          throw new Error("Session changed");
+        }
+        csrf = data.csrfToken;
+        remember(data.username);
+        return data;
       }).catch(error => {
-        pendingSession = null;
+        if (generation === request) pendingSession = null;
         throw error;
       });
   }

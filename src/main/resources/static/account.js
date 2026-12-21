@@ -1,4 +1,6 @@
-import { secureFetch, session } from "./session.js";
+import { tab } from "./storage.js";
+import { onReturn, onSync } from "./sync.js";
+import { invalidateSession, watchSession, secureFetch, session } from "./session.js";
 import { COMPUTER_GAME_KEY, LOCAL_GAME_KEY } from "./room.js";
 
 const $ = selector => document.querySelector(selector);
@@ -66,44 +68,39 @@ async function post(path, body, browser = false) {
   return true;
 }
 
-async function restoreBoard(path, key, account) {
+let refreshId = 0;
+async function restoreBoard(path, key, account, request) {
   const response = await fetch("api/" + path + "/recent", { signal: AbortSignal.timeout(8000) });
   if (!response.ok) return;
   const game = await response.json().catch(() => null);
-  if (!game || player !== account) return;
+  if (player !== account || request !== refreshId) return;
+  if (!game) {
+    // Preserve guest games during sign-in. Only discard a server-confirmed stale account card.
+    if (tab.json(key + ".summary")?.account === account) {
+      tab.removeItem(key);
+      tab.removeItem(key + ".summary");
+    }
+    return;
+  }
+  game.account = account;
   game.color = game.color[0] + game.color.slice(1).toLowerCase();
-  sessionStorage.setItem(key, game.id);
-  sessionStorage.setItem(key + ".summary", JSON.stringify(game));
+  tab.setItem(key, game.id);
+  tab.setItem(key + ".summary", JSON.stringify(game));
 }
 
 export function setupAccount(refreshLinks) {
   async function refresh() {
+    const request = ++refreshId;
     const { username: account, google: enabled } = await session(true);
+    if (request !== refreshId) return;
     google = enabled;
     const name = $("#host-name");
     if (!name.value || name.value === player) name.value = account || "";
     player = account;
     button.textContent = player || "Sign in";
     if (dialog.open && mode === "login") showForm("login");
-    try {
-      const previous = sessionStorage.getItem("square-one.account");
-      if (previous && previous !== player) {
-        for (const key of [LOCAL_GAME_KEY, COMPUTER_GAME_KEY, "square-one.local-names"]) {
-          sessionStorage.removeItem(key);
-          sessionStorage.removeItem(key + ".summary");
-        }
-        refreshLinks();
-      }
-      if (player) {
-        sessionStorage.setItem("square-one.account", player);
-        Promise.allSettled([
-          restoreBoard("games", LOCAL_GAME_KEY, player),
-          restoreBoard("computer", COMPUTER_GAME_KEY, player)
-        ]).then(refreshLinks);
-      } else {
-        sessionStorage.removeItem("square-one.account");
-      }
-    } catch { /* Account access also works without tab storage. */ }
+    refreshLinks();
+    updateCards();
   }
 
   async function changeAccount(event) {
@@ -116,6 +113,7 @@ export function setupAccount(refreshLinks) {
         const verify = mode === "verify";
         if (!await post(verify ? "verify-email" : "reset-password", { token: linkToken, newPassword: password.value })) return;
         linkToken = null;
+        invalidateSession();
         await refresh();
         showForm("login", verify ? "Email verified. You can sign in now." : "Password updated. Sign in again.");
         return;
@@ -136,6 +134,7 @@ export function setupAccount(refreshLinks) {
         }
         if (!await post("login", new URLSearchParams(credentials), true)) return;
       }
+      invalidateSession(Boolean(player));
       await refresh();
       dialog.close();
     } catch {
@@ -178,6 +177,21 @@ export function setupAccount(refreshLinks) {
       if (!dialog.open) dialog.showModal();
     }
   }
+  function updateCards() {
+    if (!player) return;
+    const request = ++refreshId;
+    Promise.allSettled([
+      restoreBoard("games", LOCAL_GAME_KEY, player, request),
+      restoreBoard("computer", COMPUTER_GAME_KEY, player, request)
+    ]).then(() => { if (request === refreshId) refreshLinks(); });
+  }
+  onReturn(updateCards);
+  onSync(event => { if (event.kind === "board") updateCards(); });
+  watchSession(() => {
+    dialog.close();
+    refreshLinks();
+    void refresh().catch(() => {});
+  });
   window.addEventListener("hashchange", enter);
   window.addEventListener("pageshow", enter);
 }

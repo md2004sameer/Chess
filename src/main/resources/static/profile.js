@@ -1,5 +1,5 @@
 import "./board-ui.js";
-import { secureFetch, session } from "./session.js";
+import { invalidateSession, watchSession, secureFetch, session } from "./session.js";
 
 const $ = selector => document.querySelector(selector);
 const params = new URLSearchParams(location.search);
@@ -134,10 +134,12 @@ action("#email-form", async values => {
 });
 action("#password-form", async values => {
   await api("/me/password", "PATCH", values);
+  invalidateSession();
   location.replace("./#signin");
 });
 action("#delete-form", async values => {
   await api("/me", "DELETE", values);
+  invalidateSession();
   location.replace("./");
 });
 
@@ -165,3 +167,5 @@ window.addEventListener("pageshow", event => {
   if (event.persisted) location.reload();
   else load().catch(error => notice(error.message, true));
 });
+
+watchSession(() => location.replace("./"));

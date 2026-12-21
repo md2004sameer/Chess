@@ -23,6 +23,7 @@ import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 @SpringBootTest(properties = "app.cors.allowed-origins=https://frontend.example")
 @AutoConfigureMockMvc
 class GameControllerTests {
+    private int revision;
     private final MockHttpSession session = new MockHttpSession();
 
     private MockHttpServletRequestBuilder get(String path, Object... args) {
@@ -30,7 +31,7 @@ class GameControllerTests {
     }
 
     private MockHttpServletRequestBuilder post(String path, Object... args) {
-        return MockMvcRequestBuilders.post(path, args).session(session).with(csrf());
+        return MockMvcRequestBuilders.post(path, args).session(session).with(csrf()).header("X-Game-Revision", revision);
     }
 
     @Autowired
@@ -260,5 +261,6 @@ class GameControllerTests {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"from\":\"" + from + "\",\"to\":\"" + to + "\"}"))
                 .andExpect(status().isOk());
+        revision++;
     }
 }

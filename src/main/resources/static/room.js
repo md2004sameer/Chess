@@ -1,3 +1,4 @@
+import { tab } from "./storage.js";
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export const COMPUTER_GAME_KEY = "square-one.computer";
 export const LOCAL_GAME_KEY = "square-one.game-id";
@@ -11,11 +12,11 @@ export function rememberGame(game, color, finished, level) {
   const key = level ? COMPUTER_GAME_KEY : color ? LAST_ROOM_KEY : LOCAL_GAME_KEY;
   const side = color || game.activeColor;
   const summary = {
-    id: game.gameId, moves: game.moveCount, finished, level, board: game.board, activity: game.activity,
+    account: tab.getItem("square-one.account"), id: game.gameId, moves: game.moveCount, finished, level, board: game.board, activity: game.activity,
     color: side[0] + side.slice(1).toLowerCase()
   };
-  sessionStorage.setItem(key, game.gameId);
-  sessionStorage.setItem(key + ".summary", JSON.stringify(summary));
+  tab.setItem(key, game.gameId);
+  tab.setItem(key + ".summary", JSON.stringify(summary));
 }
 
 export function roomUrl(roomId, rejoinToken = null) {
@@ -97,18 +98,27 @@ export function connectRoom(handshake, onStatus, onMessage, onQuality) {
   let stopped = false;
   let retries = 0;
   let retryTimer;
+  let offset;
+  let bestRtt;
+  let sampleAt;
+  let requestTime = () => {};
 
   function open() {
     const connection = new WebSocket(endpoint);
+    offset = undefined;
+    bestRtt = Infinity;
+    sampleAt = 0;
     socket = connection;
     let lastMessage = Date.now();
     const joinTimeout = setTimeout(() => connection.close(), 12000);
     let sentAt;
     let quality = 0;
     function ping() {
+      if (connection.readyState !== WebSocket.OPEN || sentAt !== undefined) return;
       sentAt = performance.now();
       connection.send(JSON.stringify({ type: "ping", quality }));
     }
+    requestTime = ping;
     const heartbeat = setInterval(() => {
       if (connection.readyState !== WebSocket.OPEN) return;
       if (Date.now() - lastMessage > 45000) connection.close();
@@ -123,10 +133,20 @@ export function connectRoom(handshake, onStatus, onMessage, onQuality) {
       if (message.type === "state") {
         clearTimeout(joinTimeout);
         retries = 0;
-        if (sentAt === undefined) ping();
+        if (!quality) ping();
       }
       if (message.type === "pong") {
-        const elapsed = performance.now() - sentAt;
+        if (sentAt === undefined) return;
+        const received = performance.now();
+        const elapsed = received - sentAt;
+        sentAt = undefined;
+        // Approximate the server's wall clock on our monotonic timeline. Prefer
+        // low-latency samples, and replace old samples after wake or network changes.
+        if (Number.isFinite(message.serverTime) && (elapsed <= bestRtt || received - sampleAt >= 30000)) {
+          offset = message.serverTime + elapsed / 2 - received;
+          bestRtt = elapsed;
+          sampleAt = received;
+        }
         const first = quality === 0;
         quality = elapsed < 150 ? 3 : elapsed < 450 ? 2 : 1;
         onQuality(quality, message.quality);
@@ -147,6 +167,14 @@ export function connectRoom(handshake, onStatus, onMessage, onQuality) {
   open();
 
   return {
+    elapsed(startedAt, fallback) {
+      const now = performance.now();
+      return offset === undefined ? now - fallback : Math.max(0, now + offset - startedAt);
+    },
+    resync() {
+      bestRtt = Infinity;
+      requestTime();
+    },
     send(command) {
       if (socket.readyState !== WebSocket.OPEN) return false;
       socket.send(JSON.stringify(command));

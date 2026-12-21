@@ -66,6 +66,7 @@ final class ComputerGame {
 
     UUID id() { return id; }
     long lastUsed() { return lastUsed; }
+    synchronized boolean expired() { return GameArchive.expired(activity); }
 
     synchronized RecentGame summary() {
         if (game.isOver() || (clock != null && clock.due(game.activeColor(), System.currentTimeMillis()))) return null;
@@ -86,6 +87,13 @@ final class ComputerGame {
         lastUsed = now;
         PositionDto undoFrame = null;
         Color active = game.activeColor();
+        // A browser crash can prevent the pagehide pause from reaching us.
+        // The Stockfish worker has a 30-second search timeout.
+        if (clock != null && active != settings.color() && clock.startedAt() > 0
+                && now - clock.startedAt() > 30_000 && !clock.due(active, clock.startedAt() + 30_000)) {
+            clock = clock.settle(active, clock.startedAt() + 30_000, true);
+            revision++;
+        }
         if (clock != null && clock.due(active, now)) {
             long deadline = clock.startedAt() + (active == Color.WHITE ? clock.white() : clock.black());
             clock = clock.settle(active, now, true);
@@ -102,13 +110,18 @@ final class ComputerGame {
                         throw new InvalidRequestException("Only a running computer turn can be paused.");
                     }
                 }
+                case "resume-engine" -> {
+                    if (clock == null || active == settings.color() || clock.startedAt() != 0 || game.getHistory().isEmpty()) {
+                        throw new InvalidRequestException("Only a suspended computer turn can be resumed.");
+                    }
+                }
                 case "move" -> GameService.playMove(game, GameService.toMove(action.move()));
                 case "draw" -> GameService.claimDraw(game);
                 case "resign" -> GameService.resign(game);
                 case "undo" -> undoFrame = takeBack();
                 default -> throw new InvalidRequestException("Unknown computer game action.");
             }
-            if (!pause) activity = activity.played(now);
+            if (!pause && !action.type().equals("resume-engine")) activity = activity.played(now);
             revision++;
             if (clock != null) {
                 // On retry the engine's first valid move starts the human clock again.

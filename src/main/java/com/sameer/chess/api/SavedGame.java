@@ -57,6 +57,10 @@ record SavedGame(UUID id, String mode, long revision, List<MoveDto> moves, List<
     }
 
     long duration() {
+        if (clock != null) {
+            long initial = clock.minutes() * 60_000L;
+            return Math.max(0, initial * 2 - clock.white() - clock.black());
+        }
         return activity.startedAt() == 0 ? 0 : Math.max(0, activity.lastPlayedAt() - activity.startedAt());
     }
 

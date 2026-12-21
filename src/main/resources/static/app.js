@@ -1,4 +1,6 @@
-import { secureFetch } from "./session.js";
+import { tab } from "./storage.js";
+import { secureFetch, session, sendOnLeave, watchSession } from "./session.js";
+import { onReturn, onSync, publish } from "./sync.js";
 import { setupDrag } from "./drag.js";
 import { pieceIcon, setupAppearance, animationScale } from "./board-ui.js";
 import { exportGame, setupSound } from "./game-tools.js";
@@ -68,6 +70,11 @@ const room = creating || rejoining || query.has("room") ? {
 } : null;
 const computer = !room && query.has("computer") ? { engine: new Stockfish() } : null;
 const API = computer ? "api/computer" : "api/games";
+if (!room && fragment.has("board")) {
+  const id = normalizeRoomId(fragment.get("board"));
+  if (id) tab.setItem(computer ? COMPUTER_GAME_KEY : LOCAL_GAME_KEY, id);
+  history.replaceState(null, "", location.pathname + location.search);
+}
 
 
 class ApiError extends Error {
@@ -545,7 +552,8 @@ function updateClocks(clock, activeColor) {
     for (const { color } of players) {
       const timer = $("#" + color.toLowerCase() + "-clock");
       const active = running && color === activeColor;
-      const remaining = clock[color.toLowerCase()] - (active ? performance.now() - start : 0);
+      const elapsed = room?.transport?.elapsed(clock.startedAt, start) ?? performance.now() - start;
+      const remaining = clock[color.toLowerCase()] - (active ? elapsed : 0);
       const seconds = Math.max(0, Math.ceil(remaining / 1000));
       if (active && color === (room || computer)?.color && [30, 10, 5].includes(seconds) && !warned.has(seconds)) {
         warned.add(seconds);
@@ -611,7 +619,7 @@ function renderRoom() {
     elements.invite.close();
     boardSquare(state.focus || (room.color === "BLACK" ? "h8" : "a1"))?.focus({ preventScroll: true });
   }
-  $("#room-rejoin").hidden = !room.color;
+  $("#room-rejoin").hidden = !room.color || room.accountResume;
   $("#name-panel").hidden = !room.color;
 }
 
@@ -939,11 +947,11 @@ async function loadLocal(fresh = false) {
   try {
     let id = state.game?.gameId;
     if (!fresh && !id) {
-      try { id = sessionStorage.getItem(LOCAL_GAME_KEY); } catch {}
+      try { id = tab.getItem(LOCAL_GAME_KEY); } catch {}
     }
     if (!id) {
       id = (await api("", { method: "POST" })).gameId;
-      try { sessionStorage.setItem(LOCAL_GAME_KEY, id); } catch {}
+      try { tab.setItem(LOCAL_GAME_KEY, id); } catch {}
     }
     await refreshLocal(id);
   } catch (error) {
@@ -963,6 +971,7 @@ async function mutateLocal(type, move) {
     ...(move && { body: JSON.stringify(move) }) };
   try {
     const game = await api(path + target, options);
+    publish({ kind: "board", id: game.gameId });
     if (type !== "move") return await applyGame(game, state.moves, []);
     await refreshLocal(previous.gameId, true);
   } catch (error) {
@@ -1042,7 +1051,7 @@ function replyTime(playerTime, remaining) {
 
 async function askStockfish(forHint = false, minimumTime = 0) {
   const game = state.game;
-  if (!game || terminal() || state.busy || computer.searching) return;
+  if (!game || terminal() || state.busy || computer.searching || computer.suspended) return;
   if (forHint !== (game.activeColor === computer.color)) return;
   computer.searching = true;
   computer.failure = "";
@@ -1096,7 +1105,7 @@ async function animateTakeback({ game, moves, undoFrame }) {
   }
 }
 
-async function updateComputer(type, move, settings) {
+async function updateComputer(type, move, settings, latest) {
   if (state.busy) return;
   const playerTime = type === "move" && state.game.activeColor === computer.color
     ? performance.now() - computer.turnStarted : 1500;
@@ -1111,13 +1120,14 @@ async function updateComputer(type, move, settings) {
   render();
   try {
     let snapshot;
-    if (computer.newSettings) {
+    if (latest) snapshot = latest;
+    else if (computer.newSettings) {
       snapshot = await api("", { method: "POST", body: JSON.stringify(computer.newSettings) });
       computer.newSettings = null;
       clearGame();
       history.replaceState(null, "", location.pathname + "?computer");
     } else {
-      const id = state.game?.gameId || sessionStorage.getItem(COMPUTER_GAME_KEY);
+      const id = state.game?.gameId || tab.getItem(COMPUTER_GAME_KEY);
       if (!id) return window.location.replace("./#computer");
       const path = "/" + encodeURIComponent(id);
       if (!type) snapshot = await readPosition(path);
@@ -1137,12 +1147,15 @@ async function updateComputer(type, move, settings) {
     }
     if (type === "undo") await animateTakeback(snapshot);
     const { game, moves, legal, clock, revision } = snapshot;
+    if (type && revision !== computer.revision) publish({ kind: "board", id: game.gameId });
     Object.assign(computer, snapshot.settings, { revision });
     const { color, level } = computer;
     if (!state.game) state.flipped = color === "BLACK";
     state.names[color] = colorName(color);
     state.names[otherColor(color)] = "Stockfish · " + levels[level - 1].name;
     computer.clockRunning = Boolean(clock?.startedAt);
+    computer.suspended = false;
+    computer.engineTurn = game.activeColor !== color && computer.clockRunning ? { id: game.gameId, revision } : null;
     updateClocks(clock, game.activeColor);
     const received = performance.now();
     const budget = clock?.startedAt ? clock[game.activeColor.toLowerCase()] : Infinity;
@@ -1153,6 +1166,7 @@ async function updateComputer(type, move, settings) {
       computer.deadline = setTimeout(() => void updateComputer(), remaining + 50);
     }
     if (terminal()) computer.engine.stop();
+    else if (document.hidden && computer.engineTurn) suspendEngine();
     else if (game.activeColor === color) computer.turnStarted = performance.now();
     else if (type === "pause-engine" && !computer.clockRunning) {
       computer.failure = "Stockfish is unavailable. Clock paused. Retry to continue.";
@@ -1161,13 +1175,14 @@ async function updateComputer(type, move, settings) {
       renderStatus();
     } else {
       const retrying = clock && !computer.clockRunning && game.moveCount > 0;
-      void askStockfish(false, retrying ? 0 : replyTime(playerTime, remaining));
+      if (retrying && !document.hidden) void updateComputer("resume-engine");
+      else if (!retrying) void askStockfish(false, replyTime(playerTime, remaining));
     }
   } catch (error) {
     state.busy = false;
     state.error = true;
     if (error.status === 404) {
-      try { sessionStorage.removeItem(COMPUTER_GAME_KEY); } catch {}
+      try { tab.removeItem(COMPUTER_GAME_KEY); } catch {}
       window.location.replace("./#computer-expired");
       return;
     }
@@ -1176,6 +1191,19 @@ async function updateComputer(type, move, settings) {
     if (computer.clockRunning) computer.failure += " The clock may still be running.";
     render();
   }
+}
+
+// Send the revision that actually started the engine clock. Late pagehide requests
+// cannot stop the human clock or affect a subsequent turn.
+function suspendEngine() {
+  const turn = computer.engineTurn;
+  if (!turn) return;
+  computer.engineTurn = null;
+  computer.suspended = true;
+  computer.engine.stop();
+  clearTimeout(computer.deadline);
+  clearInterval(tick);
+  computer.pauseRequest = sendOnLeave(API + "/" + turn.id, { type: "pause-engine", revision: turn.revision });
 }
 
 function enterComputer() {
@@ -1195,7 +1223,11 @@ function enterComputer() {
     if (canMove()) void askStockfish(true);
     else void updateComputer();
   });
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) suspendEngine();
+  });
   window.addEventListener("pagehide", () => {
+    suspendEngine();
     computer.engine.stop();
     clearTimeout(computer.deadline);
     clearInterval(tick);
@@ -1232,15 +1264,17 @@ function enterRoom() {
     window.history.replaceState(null, "", pending);
   }
   if (!room.rejoining) {
-    room.token = sessionStorage.getItem(seatKey()) || randomRoomId();
-    sessionStorage.setItem(seatKey(), room.token);
+    room.token = room.token || tab.getItem(seatKey()) || randomRoomId();
+    tab.setItem(seatKey(), room.token);
   }
+  const preferences = tab.json("square-one.create." + room.id) || (fragment.has("side") ?
+    { side: fragment.get("side"), minutes: Number(fragment.get("minutes")), name: "" } : undefined);
   room.transport = connectRoom(
     () => ({
       type: room.creating ? "create" : room.rejoining ? "resume" : "join",
       roomId: room.id,
       token: room.token,
-      preferences: room.creating ? JSON.parse(sessionStorage.getItem("square-one.create." + room.id)) : undefined
+      preferences: room.creating ? preferences : undefined
     }),
     (connection) => {
       room.epoch++;
@@ -1277,8 +1311,8 @@ async function receiveRoom(message, invite) {
       await syncRoom(message, invite);
       return;
     case "rematch":
-      sessionStorage.setItem("square-one.room-token." + message.roomId, message.token);
-      window.location.assign(roomUrl(message.roomId));
+      const stored = tab.setItem("square-one.room-token." + message.roomId, message.token);
+      window.location.assign(roomUrl(message.roomId, stored ? null : message.token));
       return;
     case "position":
       acceptReview(message.position);
@@ -1312,8 +1346,8 @@ async function receiveRoom(message, invite) {
     if (room.rejoining) {
       window.history.replaceState(null, "", invite);
     } else if (["ROOM_FULL", "ROOM_NOT_FOUND"].includes(message.code)) {
-      sessionStorage.removeItem(seatKey());
-      if (sessionStorage.getItem(LAST_ROOM_KEY) === room.id) sessionStorage.removeItem(LAST_ROOM_KEY);
+      tab.removeItem(seatKey());
+      if (tab.getItem(LAST_ROOM_KEY) === room.id) tab.removeItem(LAST_ROOM_KEY);
     }
   }
   room.pending = null;
@@ -1338,15 +1372,16 @@ async function syncRoom(message, invite) {
   room.offer = message.offer;
   text($("#show-result"), room.offer && room.offer !== room.color ? "Accept rematch?" : "Game result");
   room.revision = message.revision;
+  room.accountResume = Boolean(message.accountResume);
   if (room.pending?.revision !== room.revision) room.pending = null;
   if (first) {
     state.flipped = room.color === "BLACK";
-    sessionStorage.setItem(seatKey(), room.token);
+    tab.setItem(seatKey(), room.token);
     if (room.creating || room.rejoining) window.history.replaceState(null, "", invite);
     room.creating = false;
     room.rejoining = false;
-    sessionStorage.removeItem("square-one.create." + room.id);
-    $("#rejoin-link").value = roomUrl(room.id, room.token).href;
+    tab.removeItem("square-one.create." + room.id);
+    $("#rejoin-link").value = room.accountResume ? "" : roomUrl(room.id, room.token).href;
     setupNameForm();
   }
   const names = { WHITE: message.whiteName || "", BLACK: message.blackName || "" };
@@ -1553,6 +1588,8 @@ function openPromotion(moves, color, choose) {
 }
 
 function leaveReminder() {
+  if (room.accountResume) return (room.clock?.startedAt ? "The clock will keep running. " : "") +
+    "Return through Game history while signed in.";
   return room.clock?.startedAt ? "The clock will keep running. Save your private rejoin link to return."
     : "Save your private rejoin link if you want to return later.";
 }
@@ -1863,3 +1900,61 @@ if (room) {
   if (fresh) history.replaceState(null, "", location.pathname);
   void loadLocal(fresh);
 }
+
+// Reconcile only the board this tab already owns. Never replace an in-flight move
+// with an older response, and keep selections intact on an unchanged position.
+let syncTimer;
+let syncSequence = 0;
+async function syncBoard() {
+  if (room) {
+    room.transport?.resync();
+    return;
+  }
+  const previous = state.game;
+  if (!previous || document.hidden || terminal()) return;
+  if (state.busy) {
+    clearTimeout(syncTimer);
+    syncTimer = setTimeout(syncBoard, 250);
+    return;
+  }
+  const sequence = ++syncSequence;
+  try {
+    if (computer?.pauseRequest) await computer.pauseRequest;
+    const snapshot = await readPosition("/" + encodeURIComponent(previous.gameId) + (computer ? "" : "/snapshot"));
+    if (sequence !== syncSequence || state.game !== previous || state.busy || document.hidden) return;
+    const { game, moves, legal } = snapshot;
+    if (computer) {
+      if (!computer.suspended && !state.error && snapshot.revision === computer.revision) return;
+    } else if (!state.error && game.moveCount === previous.moveCount && game.status === previous.status) return;
+    clearSelection();
+    if (elements.promotion.open) elements.promotion.close();
+    if (state.reviewPly !== null) exitReview();
+    state.error = false;
+    if (computer) await updateComputer(null, null, null, snapshot);
+    else await applyGame(game, moves, legal);
+  } catch (error) {
+    if (state.game !== previous || state.busy) return;
+    if (error.status === 404) {
+      tab.removeItem(computer ? COMPUTER_GAME_KEY : LOCAL_GAME_KEY);
+      location.replace("./");
+    } else if (computer?.suspended) {
+      void updateComputer();
+    } else {
+      showFeedback("Couldn’t refresh the board. Check your connection.", "error", 4000);
+    }
+  }
+}
+
+void session().catch(() => {});
+watchSession(() => {
+  room?.transport?.disconnect();
+  computer?.engine.stop();
+  clearTimeout(syncTimer);
+  state.generation++;
+  document.body.hidden = true;
+  location.replace("./");
+});
+onReturn(syncBoard);
+onSync(event => {
+  if (event.kind === "board" && event.id === state.game?.gameId) void syncBoard();
+});

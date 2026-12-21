@@ -91,6 +91,49 @@ class ReleaseTests {
         }
     }
 
+    @Test
+    @EnabledIfEnvironmentVariable(named = "CHESS_TEST_JDBC_URL", matches = ".+")
+    void guestBoardsSurviveRestartOnlyWithMatchingCookie() throws Exception {
+        var response = new MockHttpServletResponse();
+        UUID localId, computerId;
+        var move = new com.sameer.chess.api.dto.MoveRequest("e2", "e4", null);
+        try (var database = openDatabase()) {
+            var archive = new GameArchive(new AccountStore(Optional.of(database), "."), json);
+            var owner = new GameOwner(new MockHttpServletRequest(), response);
+            var local = new GameService(owner, archive);
+            localId = UUID.fromString(local.createGame().gameId());
+            local.playMove(localId, move, 0L);
+            var computer = new ComputerGameController(owner, archive);
+            var settings = new ComputerGame.Settings(com.sameer.chess.model.Color.WHITE, 2, 5);
+            computerId = UUID.fromString(computer.create(settings).game().gameId());
+            computer.play(computerId, new ComputerGame.Action("move", 0L, move));
+        }
+        var cookie = response.getCookie("CHESSGUEST");
+        assertNotNull(cookie);
+        assertTrue(cookie.isHttpOnly());
+        try (var database = openDatabase()) {
+            var store = new AccountStore(Optional.of(database), ".");
+            var archive = new GameArchive(store, json);
+            var stranger = new GameOwner(new MockHttpServletRequest());
+            assertThrows(com.sameer.chess.api.error.GameNotFoundException.class,
+                    () -> new GameService(stranger, archive).getGame(localId));
+            var request = new MockHttpServletRequest();
+            request.setCookies(cookie);
+            var owner = new GameOwner(request);
+            var local = new GameService(owner, archive);
+            assertEquals(List.of("e4"), local.getGame(localId).sanHistory());
+            var restored = new ComputerGameController(owner, archive).read(computerId);
+            assertEquals(1, restored.revision());
+            assertEquals(List.of("e4"), restored.game().sanHistory());
+            assertTrue(restored.clock().startedAt() > 0);
+            store.tx(db -> AccountStore.update(db, "UPDATE chess_guest_boards SET expires=0 WHERE game_id=?", localId));
+            archive.expireGuests();
+            assertThrows(com.sameer.chess.api.error.GameNotFoundException.class,
+                    () -> new GameService(owner, archive).getGame(localId));
+            store.tx(db -> AccountStore.update(db, "DELETE FROM chess_guest_boards WHERE game_id=?", computerId));
+        }
+    }
+
     private PostgresRooms openDatabase() throws Exception {
         return new PostgresRooms(System.getenv("CHESS_TEST_JDBC_URL"), System.getenv("CHESS_TEST_USER"),
                 System.getenv("CHESS_TEST_PASSWORD"));

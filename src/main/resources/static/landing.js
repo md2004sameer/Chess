@@ -1,3 +1,4 @@
+import { tab } from "./storage.js";
 import { setupAccount } from "./account.js";
 import { pieceIcon } from "./board-ui.js";
 import { levels } from "./stockfish.js";
@@ -76,15 +77,15 @@ function showThumbnail(anchor, info) {
 }
 
 function resumeLink(anchor, key) {
-  const id = normalizeRoomId(sessionStorage.getItem(key));
+  const id = normalizeRoomId(tab.getItem(key));
   const online = key === LAST_ROOM_KEY;
   anchor.hidden = true;
   anchor.dataset.played = "0";
   anchor.querySelector("time")?.remove();
   anchor.firstElementChild.className = "";
   anchor.firstElementChild.textContent = "♞";
-  if (!id || (online && !sessionStorage.getItem("square-one.room-token." + id))) return;
-  const info = JSON.parse(sessionStorage.getItem(key + ".summary") || "null");
+  if (!id || (online && !tab.getItem("square-one.room-token." + id))) return;
+  const info = tab.json(key + ".summary");
   if (info?.id === id && info.finished) return;
   if (online) anchor.href = roomUrl(id);
   if (info?.id !== id) {
@@ -213,8 +214,10 @@ $("#setup-form").addEventListener("submit", event => {
     name: $("#host-name").value.trim()
   };
   // Only the creator's tab needs these options. Never put names in invite URLs.
-  sessionStorage.setItem("square-one.create." + id, JSON.stringify(options));
   const url = roomUrl(id);
+  if (!tab.setItem("square-one.create." + id, JSON.stringify(options))) {
+    url.hash = new URLSearchParams({ side: options.side, minutes: options.minutes });
+  }
   url.searchParams.set("online", "new");
   setup.close();
   navigate(url, "Creating room…");

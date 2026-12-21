@@ -1,5 +1,6 @@
+import { tab } from "./storage.js";
 import { pieceIcon } from "./board-ui.js";
-import { secureFetch, session } from "./session.js";
+import { watchSession, secureFetch, session } from "./session.js";
 import { COMPUTER_GAME_KEY, LOCAL_GAME_KEY, roomUrl } from "./room.js";
 
 const $ = selector => document.querySelector(selector);
@@ -46,9 +47,11 @@ async function stats(username) {
 function resume(game) {
   if (game.mode === "ONLINE") return location.assign(roomUrl(game.id));
   const engine = game.mode === "COMPUTER";
-  sessionStorage.setItem(engine ? COMPUTER_GAME_KEY : LOCAL_GAME_KEY, game.id);
-  if (!engine) sessionStorage.removeItem("square-one.local-names");
-  location.assign(engine ? "play.html?computer" : "play.html");
+  const stored = tab.setItem(engine ? COMPUTER_GAME_KEY : LOCAL_GAME_KEY, game.id);
+  if (!engine) tab.removeItem("square-one.local-names");
+  const url = new URL(engine ? "play.html?computer" : "play.html", location.href);
+  if (!stored) url.hash = new URLSearchParams({ board: game.id });
+  location.assign(url);
 }
 
 async function replay(game, ply) {
@@ -160,3 +163,5 @@ window.addEventListener("pageshow", async event => {
     await Promise.all([stats(username), list(0)]);
   } catch (error) { report(error); }
 });
+
+watchSession(() => location.replace("./"));

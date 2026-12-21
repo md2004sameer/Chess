@@ -99,6 +99,11 @@ final class RoomStore {
     }
 
     void expire(Instant cutoff, Set<UUID> retained) throws IOException {
+        // A signed-in player's unfinished game must still be joinable from the archive.
+        if (archive != null) {
+            retained = new java.util.HashSet<>(retained);
+            retained.addAll(archive.activeRooms());
+        }
         if (database != null) {
             database.expire(cutoff, retained);
             return;

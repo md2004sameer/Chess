@@ -7,7 +7,7 @@ import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.EnumMap;
-import java.util.HashSet;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
@@ -40,7 +40,6 @@ import tools.jackson.databind.json.JsonMapper;
 public final class ChessRoomHandler extends TextWebSocketHandler {
     private static final Logger LOG = LoggerFactory.getLogger(ChessRoomHandler.class);
     private static final String CLIENT_ATTRIBUTE = ChessRoomHandler.class.getName() + ".client";
-    private static final String PONG = "{\"type\":\"pong\"}";
     private final Map<UUID, Room> rooms = new ConcurrentHashMap<>();
     private final JsonMapper json;
     private final RoomStore store;
@@ -92,16 +91,21 @@ public final class ChessRoomHandler extends TextWebSocketHandler {
     // affect a clock or a game revision, and aren't written to the room store.
     private void ping(Client client, Integer quality) {
         Membership member = client.membership;
-        if (member == null) {
-            client.send(PONG);
-            return;
-        }
-        synchronized (member.room()) {
-            client.quality = quality != null && quality >= 1 && quality <= 3 ? quality : 0;
-            int opponent = member.room().connections.get(member.color().opposite()).stream()
-                    .filter(other -> other.session.isOpen()).mapToInt(other -> other.quality).max().orElse(0);
-            client.send(json.writeValueAsString(Map.of("type", "pong", "quality", opponent)));
-        }
+        client.quality = quality != null && quality >= 1 && quality <= 3 ? quality : 0;
+        int opponent = member == null ? 0 : member.room().connections.get(member.color().opposite()).stream()
+                .filter(other -> other.session.isOpen()).mapToInt(other -> other.quality).max().orElse(0);
+        client.send(json.writeValueAsString(Map.of("type", "pong", "quality", opponent,
+                "serverTime", System.currentTimeMillis())));
+    }
+
+    private void submit(Room room, Client client, Runnable command) {
+        if (!room.tasks.offer(() -> {
+            try {
+                command.run();
+            } catch (RuntimeException failure) {
+                storageFailure(client, room.id, failure);
+            }
+        })) client.send(problem("ROOM_BUSY", "The room is busy. Please try again."));
     }
 
     private void enter(Client client, Command command) {
@@ -134,47 +138,52 @@ public final class ChessRoomHandler extends TextWebSocketHandler {
             client.send(problem("ROOM_NOT_FOUND", "This room is no longer available. Ask for a new invite."));
             return;
         }
-        synchronized (room) {
-            if (!client.session.isOpen()) return;
-            Color color;
-            Snapshot next = room.saved;
-            if (seatHash.equals(next.whiteSeatHash())) {
-                color = Color.WHITE;
-            } else if (seatHash.equals(next.blackSeatHash())) {
-                color = Color.BLACK;
-            } else if (account != null && account.equals(next.whiteAccount())) {
-                color = Color.WHITE;
-            } else if (account != null && account.equals(next.blackAccount())) {
-                color = Color.BLACK;
-            } else if (join && (!next.hasSeat(Color.WHITE) || !next.hasSeat(Color.BLACK))) {
-                color = next.hasSeat(Color.WHITE) ? Color.BLACK : Color.WHITE;
-                next = next.reserve(color, seatHash).accounts(
-                        color == Color.WHITE ? account : next.whiteAccount(),
-                        color == Color.BLACK ? account : next.blackAccount());
-            } else {
-                if (command.type().equals("resume")) {
-                    client.send(problem("INVALID_REJOIN", "This private rejoin link does not match a player seat."));
+        try {
+            room.tasks.await(() -> {
+                if (!client.session.isOpen()) return;
+                Color color;
+                Snapshot next = room.saved;
+                if (seatHash.equals(next.whiteSeatHash())) {
+                    color = Color.WHITE;
+                } else if (seatHash.equals(next.blackSeatHash())) {
+                    color = Color.BLACK;
+                } else if (account != null && account.equals(next.whiteAccount())) {
+                    color = Color.WHITE;
+                } else if (account != null && account.equals(next.blackAccount())) {
+                    color = Color.BLACK;
+                } else if (join && (!next.hasSeat(Color.WHITE) || !next.hasSeat(Color.BLACK))) {
+                    color = next.hasSeat(Color.WHITE) ? Color.BLACK : Color.WHITE;
+                    next = next.reserve(color, seatHash).accounts(
+                            color == Color.WHITE ? account : next.whiteAccount(),
+                            color == Color.BLACK ? account : next.blackAccount());
                 } else {
-                    client.send(problem("ROOM_FULL", "Both seats are taken. Use your private rejoin link or ask for a new room."));
-                }
-                return;
-            }
-            RoomClock clock = next.clock();
-            if (clock != null && clock.startedAt() == 0 && !room.game.isOver() && room.connected(color.opposite())) {
-                next = next.withClock(clock.start(System.currentTimeMillis()));
-            }
-            if (next != room.saved) {
-                try {
-                    store.save(room.id, next);
-                    room.saved = next;
-                } catch (IOException | JacksonException exception) {
-                    storageFailure(client, room.id, exception);
+                    if (command.type().equals("resume")) {
+                        client.send(problem("INVALID_REJOIN", "This private rejoin link does not match a player seat."));
+                    } else {
+                        client.send(problem("ROOM_FULL", "Both seats are taken. Use your private rejoin link or ask for a new room."));
+                    }
                     return;
                 }
-            }
-            client.membership = new Membership(room, color);
-            if (client.session.isOpen()) room.connections.get(color).add(client);
-            if (!expireClock(room, System.currentTimeMillis())) broadcast(room);
+                RoomClock clock = next.clock();
+                if (clock != null && clock.startedAt() == 0 && !room.game.isOver() && room.connected(color.opposite())) {
+                    next = next.withClock(clock.start(System.currentTimeMillis()));
+                }
+                if (next != room.saved) {
+                    try {
+                        store.save(room.id, next, room.game);
+                        room.saved = next;
+                    } catch (IOException | JacksonException exception) {
+                        storageFailure(client, room.id, exception);
+                        return;
+                    }
+                }
+                client.accountResume = !seatHash.equals(color == Color.WHITE ? next.whiteSeatHash() : next.blackSeatHash());
+                client.membership = new Membership(room, color);
+                if (client.session.isOpen()) room.connections.get(color).add(client);
+                if (!expireClock(room, System.currentTimeMillis())) broadcast(room);
+            });
+        } catch (RuntimeException e) {
+            storageFailure(client, room.id, e);
         }
     }
 
@@ -214,10 +223,8 @@ public final class ChessRoomHandler extends TextWebSocketHandler {
         rooms.forEach((id, candidate) -> {
             if (!candidate.lastUse.isBefore(cutoff)) return;
             rooms.computeIfPresent(id, (key, room) -> {
-                synchronized (room) {
-                    return room.lastUse.isBefore(cutoff) && room.connections.values().stream().allMatch(Set::isEmpty)
-                            ? null : room;
-                }
+                return room.tasks.idle() && room.lastUse.isBefore(cutoff)
+                        && room.connections.values().stream().allMatch(Set::isEmpty) ? null : room;
             });
         });
     }
@@ -231,9 +238,7 @@ public final class ChessRoomHandler extends TextWebSocketHandler {
         try {
             Room room = openRoom(id, false, null, null, null);
             if (room == null) return;
-            synchronized (room) {
-                expireClock(room, System.currentTimeMillis());
-            }
+            room.tasks.await(() -> expireClock(room, System.currentTimeMillis()));
         } catch (IOException e) {
             throw AccountProblem.unavailable();
         }
@@ -243,11 +248,17 @@ public final class ChessRoomHandler extends TextWebSocketHandler {
     void checkClocks() {
         long now = System.currentTimeMillis();
         for (Room room : rooms.values()) {
-            RoomClock clock = room.saved.clock();
-            if (clock == null || clock.startedAt() == 0) continue;
-            synchronized (room) {
-                if (rooms.get(room.id) == room) expireClock(room, now);
-            }
+            Snapshot saved = room.saved;
+            RoomClock clock = saved.clock();
+            Color turn = saved.history().size() % 2 == 0 ? Color.WHITE : Color.BLACK;
+            if (clock == null || !clock.due(turn, now) || !room.checkQueued.compareAndSet(false, true)) continue;
+            room.tasks.enqueue(() -> {
+                try {
+                    if (rooms.get(room.id) == room) expireClock(room, now);
+                } finally {
+                    room.checkQueued.set(false);
+                }
+            });
         }
     }
 
@@ -284,9 +295,9 @@ public final class ChessRoomHandler extends TextWebSocketHandler {
         }
         Room room = membership.room();
         Color color = membership.color();
-        synchronized (room) {
+        long now = System.currentTimeMillis();
+        submit(room, client, () -> {
             if (!room.connections.get(color).contains(client) || !client.session.isOpen()) return;
-            long now = System.currentTimeMillis();
             if (expireClock(room, now)) return;
             Color active = room.game.activeColor();
             RoomClock clock = room.saved.clock();
@@ -330,7 +341,7 @@ public final class ChessRoomHandler extends TextWebSocketHandler {
                 return;
             }
             broadcast(room);
-        }
+        });
     }
 
     private void roomDetails(Client client, Command command) {
@@ -340,7 +351,7 @@ public final class ChessRoomHandler extends TextWebSocketHandler {
             return;
         }
         Room room = membership.room();
-        synchronized (room) {
+        submit(room, client, () -> {
             if (!client.session.isOpen() || !room.connections.get(membership.color()).contains(client)) return;
             if (command.type().equals("review")) {
                 try {
@@ -362,7 +373,7 @@ public final class ChessRoomHandler extends TextWebSocketHandler {
             }
             Snapshot renamed = room.saved.withName(membership.color(), name.isBlank() ? null : name);
             try {
-                store.save(room.id, renamed);
+                store.save(room.id, renamed, room.game);
                 room.saved = renamed;
             } catch (IOException | JacksonException exception) {
                 LOG.error("Could not save player name in room {}", room.id, exception);
@@ -371,7 +382,7 @@ public final class ChessRoomHandler extends TextWebSocketHandler {
             }
             client.send(json.writeValueAsString(Map.of("type", "name-saved")));
             broadcast(room);
-        }
+        });
     }
 
     private void rematch(Room room, Color color, Client client, boolean cancel) {
@@ -413,13 +424,13 @@ public final class ChessRoomHandler extends TextWebSocketHandler {
         Membership membership = client.membership;
         if (membership == null) return;
         Room room = membership.room();
-        synchronized (room) {
+        room.tasks.enqueue(() -> {
             room.connections.get(membership.color()).remove(client);
             client.membership = null;
             room.lastUse = Instant.now();
             if (!room.connected(membership.color())) room.offer = null;
             broadcast(room);
-        }
+        });
     }
 
     @Override
@@ -430,17 +441,22 @@ public final class ChessRoomHandler extends TextWebSocketHandler {
     private void broadcast(Room room) {
         GameDto game = GameService.toGameDto(room.id, room.game, room.saved.activity());
         RoomClock clock = room.saved.clock();
-        if (clock != null) clock = clock.settle(room.game.activeColor(), System.currentTimeMillis(), room.game.isOver());
+        long serverTime = System.currentTimeMillis();
+        if (clock != null) clock = clock.settle(room.game.activeColor(), serverTime, room.game.isOver());
         List<MoveDto> legalMoves = GameService.legalMoves(room.game);
         for (var entry : room.connections.entrySet()) {
             if (entry.getValue().isEmpty()) continue;
             Color color = entry.getKey();
-            String message = json.writeValueAsString(new RoomState("state", color,
-                    room.saved.hasSeat(color.opposite()), room.connected(color.opposite()),
-                    room.saved.revision(), game, legalMoves, room.saved.history(), room.saved.resignedColor(),
-                    room.saved.whiteName(), room.saved.blackName(), room.offer, clock));
+            String[] messages = new String[2];
             for (Client client : List.copyOf(entry.getValue())) {
-                client.send(message);
+                int variant = client.accountResume ? 1 : 0;
+                if (messages[variant] == null) {
+                    messages[variant] = json.writeValueAsString(new RoomState("state", color,
+                            room.saved.hasSeat(color.opposite()), room.connected(color.opposite()),
+                            room.saved.revision(), game, legalMoves, room.saved.history(), room.saved.resignedColor(),
+                            room.saved.whiteName(), room.saved.blackName(), room.offer, clock, client.accountResume, serverTime));
+                }
+                client.send(messages[variant]);
             }
         }
     }
@@ -496,12 +512,14 @@ public final class ChessRoomHandler extends TextWebSocketHandler {
 
     private record RoomState(String type, Color color, boolean opponentJoined, boolean opponentConnected,
                              long revision, GameDto game, List<MoveDto> legalMoves, List<MoveDto> history,
-                             Color resignedColor, String whiteName, String blackName, Color offer, RoomClock clock) {}
+                             Color resignedColor, String whiteName, String blackName, Color offer, RoomClock clock, boolean accountResume, long serverTime) {}
 
     private record Membership(Room room, Color color) {}
 
     private static final class Room {
         private final UUID id;
+        private final RoomTasks tasks = new RoomTasks();
+        private final AtomicBoolean checkQueued = new AtomicBoolean();
         private final Map<Color, Set<Client>> connections = new EnumMap<>(Color.class);
         private volatile Instant lastUse = Instant.now();
         private Color offer;
@@ -513,8 +531,8 @@ public final class ChessRoomHandler extends TextWebSocketHandler {
             this.id = id;
             this.saved = saved;
             game = restoreGame(saved);
-            connections.put(Color.WHITE, new HashSet<>());
-            connections.put(Color.BLACK, new HashSet<>());
+            connections.put(Color.WHITE, ConcurrentHashMap.newKeySet());
+            connections.put(Color.BLACK, ConcurrentHashMap.newKeySet());
         }
 
         private boolean connected(Color color) {
@@ -525,7 +543,8 @@ public final class ChessRoomHandler extends TextWebSocketHandler {
     private static final class Client {
         private final ConcurrentWebSocketSessionDecorator session;
         private volatile Membership membership;
-        private int quality;
+        private volatile int quality;
+        private boolean accountResume;
 
         private Client(ConcurrentWebSocketSessionDecorator session) {
             this.session = session;
